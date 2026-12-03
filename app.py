@@ -3,9 +3,6 @@
 from __future__ import annotations
 
 import re
-import hashlib
-import json
-import uuid
 from datetime import datetime
 from urllib.parse import urlsplit, urlunsplit
 from typing import Any
@@ -166,10 +163,6 @@ def _clear_authenticated_state() -> None:
         "preview_document_id",
         "pending_delete_document",
         "entry_counts",
-        "resume_generation_fingerprint",
-        "resume_generation_id",
-        "cover_letter_generation_fingerprint",
-        "cover_letter_generation_id",
         "supabase_client",
     }
     for key in list(st.session_state):
@@ -432,6 +425,7 @@ def _render_profile_editor(
             "databases": _split_skills(databases),
             "tools": _split_skills(tools),
             "soft_skills": _split_skills(soft_skills),
+            "profile_metadata": profile.get("profile_metadata", {}),
             **editors,
         }
         errors = validate_resume(updated)
@@ -501,11 +495,16 @@ def _build_resume_profile_page() -> None:
 
 def _profile_management_page() -> None:
     st.title("Profile Management")
-    st.caption("Save multiple profiles and manage their education, experience, skills, projects, and certifications.")
+    st.caption("Manage the profile associated with your authenticated account.")
     client = st.session_state.supabase_client
     user_id = st.session_state.auth_session["user_id"]
     profiles = _choose_profile(client, user_id, "profile_management_selector")
-    st.button("Create new profile", icon=":material/person_add:", on_click=_start_new_profile)
+    st.button(
+        "Start a new profile draft",
+        icon=":material/person_add:",
+        on_click=_start_new_profile,
+        help="Saving the draft updates the single profile linked to your account.",
+    )
 
     if st.session_state.profile_id:
         profile_id = st.session_state.profile_id
@@ -581,11 +580,6 @@ def _export_controls(content_type: str, resume: dict[str, Any] | None = None, le
             ),
         ]
         document_type = "resume"
-        generation_source = {
-            "profile_id": profile_id,
-            "resume": resume,
-            "template": template,
-        }
     else:
         details = st.session_state.get("cover_letter_details", {})
         profile_id = st.session_state.profile_id
@@ -608,26 +602,12 @@ def _export_controls(content_type: str, resume: dict[str, Any] | None = None, le
             ),
         ]
         document_type = "cover_letter"
-        generation_source = {
-            "profile_id": profile_id,
-            "details": details,
-            "letter": letter,
-        }
-    source_fingerprint = hashlib.sha256(
-        json.dumps(generation_source, sort_keys=True, ensure_ascii=True).encode("utf-8")
-    ).hexdigest()
-    fingerprint_key = f"{document_type}_generation_fingerprint"
-    generation_key = f"{document_type}_generation_id"
-    if st.session_state.get(fingerprint_key) != source_fingerprint:
-        st.session_state[fingerprint_key] = source_fingerprint
-        st.session_state[generation_key] = str(uuid.uuid4())
     if not profile_id:
         st.info("Save or select a profile before saving documents.")
     for filename, label, data, mime in exports:
         with st.container(border=True):
             st.markdown(f"**{label}**")
-            columns = st.columns(2)
-            columns[0].download_button(
+            st.download_button(
                 label,
                 data=data,
                 file_name=filename,
@@ -635,28 +615,25 @@ def _export_controls(content_type: str, resume: dict[str, Any] | None = None, le
                 key=f"download_{document_type}_{filename}",
                 width="stretch",
             )
-            if profile_id and columns[1].button(
-                "Save to My Documents",
-                key=f"save_{document_type}_{filename}",
-                width="stretch",
-            ):
-                user_id = st.session_state.auth_session["user_id"]
-                try:
-                    saved = save_document(
-                        st.session_state.supabase_client,
-                        user_id,
-                        profile_id=profile_id,
-                        document_type=document_type,
-                        title=f"{title_prefix} ({filename.rsplit('.', 1)[-1].upper()})",
-                        file_name=filename,
-                        mime_type=mime,
-                        template_name=st.session_state.selected_template if document_type == "resume" else "",
-                        generation_id=st.session_state[generation_key],
-                        content=data,
-                    )
-                    st.success(f"Saved {saved['file_name']} to My Documents.")
-                except (SupabaseOperationError, ValueError) as exc:
-                    st.error(str(exc))
+    if profile_id and st.button(
+        "Save to My Documents",
+        key=f"save_{document_type}",
+        width="stretch",
+    ):
+        user_id = st.session_state.auth_session["user_id"]
+        document_content = resume if document_type == "resume" else letter
+        try:
+            save_document(
+                st.session_state.supabase_client,
+                user_id,
+                document_type=document_type,
+                title=title_prefix,
+                content=document_content,
+                template=st.session_state.selected_template if document_type == "resume" else "",
+            )
+            st.success(f"Saved {title_prefix} to My Documents.")
+        except (SupabaseOperationError, ValueError) as exc:
+            st.error(str(exc))
 
 
 def _resume_preview_page() -> None:
@@ -920,7 +897,6 @@ def _skill_suggestions_page() -> None:
 
 
 def _render_document_preview(
-    client: Any,
     user_id: str,
     document: dict[str, Any],
 ) -> None:
@@ -929,16 +905,8 @@ def _render_document_preview(
         return
     st.subheader(f"Preview: {document['title']}")
     try:
-        content = download_document(client, user_id, document)
-        if document["mime_type"] == "application/pdf":
-            st.pdf(content, height=700, alt=f"Preview of {document['title']}")
-        else:
-            from docx import Document
-            from io import BytesIO
-
-            word_document = Document(BytesIO(content))
-            paragraphs = [paragraph.text for paragraph in word_document.paragraphs if paragraph.text.strip()]
-            st.text("\n\n".join(paragraphs) or "This Word document contains no text paragraphs.")
+        content, _, _ = download_document(user_id, document, "pdf")
+        st.pdf(content, height=700, alt=f"Preview of {document['title']}")
     except SupabaseOperationError as exc:
         st.error(str(exc))
 
@@ -951,7 +919,7 @@ def _render_document_rows(
     for document in documents:
         with st.container(border=True):
             st.markdown(f"**{sanitize_text(document.get('title', 'Document'), 200)}**")
-            template = document.get("template_name") or "Not applicable"
+            template = document.get("template") or "Not applicable"
             created_at = document.get("created_at", "")
             try:
                 created_at = datetime.fromisoformat(created_at.replace("Z", "+00:00")).strftime("%b %d, %Y")
@@ -961,24 +929,35 @@ def _render_document_rows(
                 f"{document.get('document_type', '').replace('_', ' ').title()} · "
                 f"{created_at} · Template: {template}"
             )
-            view_col, download_col, delete_col = st.columns(3)
+            view_col, download_col, delete_col = st.columns([1, 2, 1])
             if view_col.button("View", key=f"view_document_{document['id']}"):
                 st.session_state.preview_document_id = document["id"]
                 st.rerun()
+            file_format = download_col.selectbox(
+                "Download format",
+                ["pdf", "docx"],
+                format_func=lambda value: value.upper(),
+                key=f"document_format_{document['id']}",
+                label_visibility="collapsed",
+            )
             if download_col.button("Prepare download", key=f"prepare_document_{document['id']}"):
                 try:
-                    st.session_state[f"download_data_{document['id']}"] = download_document(
-                        client, user_id, document
+                    st.session_state[
+                        f"download_data_{document['id']}_{file_format}"
+                    ] = download_document(
+                        user_id, document, file_format
                     )
                 except SupabaseOperationError as exc:
                     st.error(str(exc))
-            prepared = st.session_state.get(f"download_data_{document['id']}")
+            prepared = st.session_state.get(
+                f"download_data_{document['id']}_{file_format}"
+            )
             if prepared:
                 download_col.download_button(
                     "Download file",
-                    data=prepared,
-                    file_name=document["file_name"],
-                    mime=document["mime_type"],
+                    data=prepared[0],
+                    file_name=prepared[1],
+                    mime=prepared[2],
                     key=f"download_saved_document_{document['id']}",
                     width="stretch",
                 )
@@ -986,7 +965,7 @@ def _render_document_rows(
                 st.session_state.pending_delete_document = document
                 st.rerun()
             if st.session_state.get("preview_document_id") == document["id"]:
-                _render_document_preview(client, user_id, document)
+                _render_document_preview(user_id, document)
 
     pending = st.session_state.get("pending_delete_document")
     if pending and any(doc["id"] == pending["id"] for doc in documents):
@@ -997,7 +976,10 @@ def _render_document_rows(
                 delete_document(client, user_id, pending)
                 st.session_state.pending_delete_document = None
                 st.session_state.preview_document_id = None
-                st.session_state.pop(f"download_data_{pending['id']}", None)
+                for file_format in ("pdf", "docx"):
+                    st.session_state.pop(
+                        f"download_data_{pending['id']}_{file_format}", None
+                    )
                 st.success("Document deleted.")
                 st.rerun()
             except SupabaseOperationError as exc:
@@ -1238,7 +1220,7 @@ def main() -> None:
         try:
             account_profile = ensure_user_profile(
                 client,
-                user_id,
+                st.session_state.auth_session.get("profile_id", user_id),
                 full_name=st.session_state.auth_session.get("full_name", ""),
                 email=st.session_state.auth_session.get("email", ""),
             )

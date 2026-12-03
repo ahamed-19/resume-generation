@@ -163,6 +163,7 @@ def login(client: Client, email: str, password: str) -> dict[str, Any]:
         raise SupabaseOperationError(
             "Please verify your email before signing in. Resend the confirmation email below if needed."
         )
+    session["profile_id"] = session["user_id"]
     return session
 
 

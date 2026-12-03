@@ -96,7 +96,12 @@ def authenticated_client(session: dict[str, Any]) -> tuple[Client, dict[str, Any
     if auth_session:
         session = serialize_session(auth_session, user)
     else:
-        session = {**session, "user_id": user.id, "email": user.email or ""}
+        session = {
+            **session,
+            "user_id": str(user.id),
+            "profile_id": str(user.id),
+            "email": user.email or "",
+        }
     return client, session
 
 
@@ -106,11 +111,13 @@ def serialize_session(auth_session: Any, user: Any = None) -> dict[str, Any]:
     if not auth_session or not user:
         raise SupabaseOperationError("Supabase did not return an authenticated session.")
     user_metadata = getattr(user, "user_metadata", None) or {}
+    user_id = str(user.id)
     return {
         "access_token": auth_session.access_token,
         "refresh_token": auth_session.refresh_token,
         "expires_at": getattr(auth_session, "expires_at", None),
-        "user_id": user.id,
+        "user_id": user_id,
+        "profile_id": user_id,
         "email": getattr(user, "email", "") or "",
         "full_name": str(user_metadata.get("full_name", ""))[:120],
     }

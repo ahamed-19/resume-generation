@@ -24,19 +24,19 @@ GEMINI_API_KEY = "your_gemini_api_key_here"
 GEMINI_MODEL = "gemini-2.5-flash"
 ```
 
-## 2. Align the application tables and private storage bucket
+## 2. Review the additive migration and owner policies
 
-Open the Supabase **SQL Editor**, paste the complete contents of [`../supabase/schema.sql`](../supabase/schema.sql), and run it as the project administrator. The script creates:
+The app expects your existing tables and columns:
 
-- `profiles`
-- `resumes`
-- `cover_letters`
+- `profiles`: `id`, `full_name`, `phone`, `headline`, `education`, `skills`, `experience`, `projects`, and `updated_at`.
+- `resumes`: `id`, `user_id`, `title`, `content`, `template`, `created_at`, and `updated_at`.
+- `cover_letters`: `id`, `user_id`, `title`, `content`, and `created_at`.
 
-Existing tables and rows are retained. The migration adds the columns used by the app, creates owner-only RLS policies and authenticated-role grants, and configures the private `resume-documents` bucket. Profile rows use `id = user_id = auth.uid()` for the default account profile. Profile details (including education, experience, skills, projects, and certifications) are stored in the `profile_data` JSONB column. Resume and cover-letter rows contain private Storage metadata.
+The checked-in [`../supabase/schema.sql`](../supabase/schema.sql) is an additive migration for review and manual application. It does not create, drop, or rewrite existing tables or records. It adds `profile_metadata JSONB` to preserve profile-editor values not represented by the existing profile columns, creates the profile uniqueness/document lookup indexes, and installs owner-only RLS policies and authenticated-role grants. **The application never executes SQL automatically.** Review the script and your current policies before running it in the Supabase SQL Editor.
 
-The app counts each table with the authenticated user's UUID filter and exact-count queries; an empty table produces zero. Recent documents are read from `resumes` and `cover_letters`. The script is designed to be repeatable and non-destructive; review it and back up the project before applying schema changes. If a prior version created a `documents` table, its rows remain untouched and are not included in the new dashboard until manually migrated.
+Profiles use `profiles.id = auth.uid()` as the account key; there is one profile row per authenticated user. Existing `education`, `skills`, `experience`, and `projects` JSONB values keep their structure. The app stores resumes in `resumes.content` with the selected theme in `resumes.template`, and cover-letter text in `cover_letters.content`. PDF/DOCX exports are generated in memory from those values, so no `storage_path`, `file_name`, `mime_type`, or Storage bucket is needed.
 
-After running the SQL, inspect **Table Editor → profiles/resumes/cover_letters → Policies**. Confirm RLS is enabled and each table has an authenticated owner policy. Existing broad policies are additionally constrained by the script's restrictive owner policies. Do not disable RLS.
+After you choose to apply the SQL, inspect **Table Editor → profiles/resumes/cover_letters → Policies**. Confirm RLS is enabled and that profiles are restricted by `id = auth.uid()` while both document tables are restricted by `user_id = auth.uid()`. The migration's restrictive policies also constrain older permissive policies. Do not disable RLS.
 
 ## 3. Configure Supabase Auth
 
@@ -71,10 +71,10 @@ The login screen requires valid Supabase settings. Gemini configuration is neede
 
 ## Data and access notes
 
-- Profiles are upserted by the authenticated UUID, so first login creates at most one default account profile; subsequent login loads that row. Additional resume profiles continue to use separate profile IDs under the same `user_id`.
-- Profile sections are persisted in the profile's `profile_data` JSONB field.
-- Deleting a profile removes only that profile row; its data is stored in that row. Saved document metadata remains.
-- Each PDF/DOCX file is separately stored in the private bucket. Dashboard generation totals group files with the same `generation_id`; saved-document totals count individual files.
-- The app checks `user_id` in its database queries in addition to relying on RLS. Do not disable RLS or replace the public anon key with a service-role key.
+- Profiles are upserted by the authenticated UUID in `profiles.id`; first login creates at most one account profile.
+- Education, skills, experience, and projects remain in their existing JSONB columns. Other editor fields are stored in the additive `profile_metadata` JSONB column.
+- Deleting a profile removes only that account's profile row; the next login can create it again. Saved resumes and cover letters are separate records.
+- Saved resume JSON/template and cover-letter text are rendered to PDF/DOCX on demand. Dashboard counts and document queries use `user_id` for document rows and `id` for profile rows.
+- The app enforces owner filters in its queries in addition to RLS. Do not disable RLS or replace the public anon key with a service-role key.
 - Configure backups, email deliverability, password policies, and production monitoring in Supabase according to the deployment's requirements.
 - Automated tests use mocked responses. Verify registration, confirmation, password reset, storage, and RLS isolation in a non-production Supabase project using two test accounts before launch.

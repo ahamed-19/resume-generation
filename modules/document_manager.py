@@ -1,27 +1,37 @@
-"""Private Supabase Storage documents and user-scoped document metadata."""
+"""User-scoped resume and cover-letter records using the existing table schemas."""
 
-import uuid
+import json
+import re
+from datetime import datetime, timezone
 from typing import Any
 
 from supabase import Client
 
-from modules.database import (
-    SupabaseOperationError,
-    _log_provider_failure,
-    require_success,
-)
+from app_utils.docx_export import build_resume_docx, build_text_docx
+from app_utils.pdf_export import build_resume_pdf, build_text_pdf
 from app_utils.validation import sanitize_text
+from modules.database import SupabaseOperationError, require_success
+from resume_templates import TEMPLATES
 
 
-DOCUMENT_BUCKET = "resume-documents"
-DOCUMENT_MIME_TYPES = {
-    "application/pdf",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-}
 DOCUMENT_TABLES = {
     "resume": "resumes",
     "cover_letter": "cover_letters",
 }
+EXPORT_FORMATS = {
+    "pdf": (
+        "application/pdf",
+        ".pdf",
+    ),
+    "docx": (
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ".docx",
+    ),
+}
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
 
 
 def list_documents(
@@ -65,116 +75,100 @@ def save_document(
     client: Client,
     user_id: str,
     *,
-    profile_id: str | None,
     document_type: str,
     title: str,
-    file_name: str,
-    mime_type: str,
-    template_name: str,
-    content: bytes,
-    generation_id: str | None = None,
+    content: dict[str, Any] | str,
+    template: str = "",
 ) -> dict[str, Any]:
-    if document_type not in {"resume", "cover_letter"}:
+    """Persist document content in its established table representation."""
+    if document_type not in DOCUMENT_TABLES:
         raise ValueError("Unsupported document type.")
-    if mime_type not in DOCUMENT_MIME_TYPES:
-        raise ValueError("Unsupported document format.")
-    file_name = file_name.strip()
-    expected_extension = ".pdf" if mime_type == "application/pdf" else ".docx"
-    if (
-        not file_name
-        or len(file_name) > 255
-        or file_name in {".", ".."}
-        or any(char in file_name for char in ("/", "\\", "\0"))
-        or not file_name.lower().endswith(expected_extension)
-    ):
-        raise ValueError("Invalid document file name.")
-    if not isinstance(content, bytes) or not content or len(content) > 10 * 1024 * 1024:
-        raise ValueError("Document must be between 1 byte and 10 MB.")
     title = sanitize_text(title, 200)
-    template_name = sanitize_text(template_name, 80)
     if not title:
         raise ValueError("Document title is required.")
 
-    document_id = str(uuid.uuid4())
-    generation_id = generation_id or str(uuid.uuid4())
-    storage_path = f"{user_id}/{document_id}/{file_name}"
-    bucket = client.storage.from_(DOCUMENT_BUCKET)
-    require_success(
-        "upload document",
-        lambda: bucket.upload(
-            storage_path,
-            content,
-            {"content-type": mime_type, "upsert": "false"},
-        ),
-    )
-    record = {
-        "id": document_id,
+    record: dict[str, Any] = {
         "user_id": user_id,
-        "profile_id": profile_id,
-        "generation_id": generation_id,
         "title": title,
-        "file_name": file_name,
-        "mime_type": mime_type,
-        "template_name": template_name,
-        "storage_path": storage_path,
+        "created_at": _now_iso(),
     }
-    try:
-        response = client.table(DOCUMENT_TABLES[document_type]).insert(record).execute()
-    except Exception as exc:
-        _log_provider_failure(f"save {document_type} metadata", exc)
+    if document_type == "resume":
+        if not isinstance(content, dict) or not content:
+            raise ValueError("Resume content must be a non-empty object.")
         try:
-            bucket.remove([storage_path])
-        except Exception as cleanup_error:
-            _log_provider_failure("clean up failed document upload", cleanup_error)
-            raise SupabaseOperationError(
-                "The document record failed to save and its uploaded file could not be cleaned up."
-            ) from cleanup_error
-        raise SupabaseOperationError("Could not save document details.") from exc
+            json.dumps(content, ensure_ascii=False)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Resume content must contain valid JSON data.") from exc
+        if template not in TEMPLATES:
+            raise ValueError("Select a supported resume template.")
+        record.update({"content": content, "template": template, "updated_at": _now_iso()})
+    else:
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("Cover-letter content is required.")
+        record["content"] = content.strip()
+
+    response = require_success(
+        f"save {document_type.replace('_', ' ')}",
+        lambda: client.table(DOCUMENT_TABLES[document_type])
+        .insert(record)
+        .execute(),
+    )
     if not response.data:
-        try:
-            bucket.remove([storage_path])
-        except Exception as cleanup_error:
-            _log_provider_failure("clean up unconfirmed document upload", cleanup_error)
-            raise SupabaseOperationError(
-                "Supabase did not confirm the document save and its uploaded file could not be cleaned up."
-            ) from cleanup_error
         raise SupabaseOperationError("Supabase did not confirm the document save.")
     return response.data[0]
 
 
 def download_document(
-    client: Client,
     user_id: str,
     document: dict[str, Any],
-) -> bytes:
+    file_format: str,
+) -> tuple[bytes, str, str]:
+    """Render a saved record to PDF or DOCX without persisting binary files."""
     if document.get("user_id") != user_id:
         raise SupabaseOperationError("The requested document is not available.")
-    if not document.get("storage_path", "").startswith(f"{user_id}/"):
+    document_type = document.get("document_type")
+    if document_type not in DOCUMENT_TABLES:
         raise SupabaseOperationError("The requested document is not available.")
-    data = require_success(
-        "download document",
-        lambda: client.storage.from_(DOCUMENT_BUCKET).download(document["storage_path"]),
-    )
-    if not isinstance(data, bytes):
-        raise SupabaseOperationError("Supabase returned an invalid document.")
-    return data
+    if file_format not in EXPORT_FORMATS:
+        raise ValueError("Choose PDF or DOCX.")
+
+    content = document.get("content")
+    if document_type == "resume":
+        template = document.get("template") or "Modern"
+        if template not in TEMPLATES or not isinstance(content, dict):
+            raise SupabaseOperationError("The saved resume content is invalid.")
+        if file_format == "pdf":
+            data = build_resume_pdf(content, template)
+        else:
+            data = build_resume_docx(content, template)
+    else:
+        if not isinstance(content, str) or not content.strip():
+            raise SupabaseOperationError("The saved cover-letter content is invalid.")
+        if file_format == "pdf":
+            data = build_text_pdf("Cover Letter", content)
+        else:
+            data = build_text_docx("Cover Letter", content)
+
+    safe_title = re.sub(
+        r"[^A-Za-z0-9_-]+",
+        "_",
+        sanitize_text(str(document.get("title", "document")), 200),
+    ).strip("_") or "document"
+    mime_type, extension = EXPORT_FORMATS[file_format]
+    return data, f"{safe_title}{extension}", mime_type
 
 
 def delete_document(client: Client, user_id: str, document: dict[str, Any]) -> None:
+    document_type = document.get("document_type")
     if (
         document.get("user_id") != user_id
-        or not document.get("storage_path", "").startswith(f"{user_id}/")
+        or document_type not in DOCUMENT_TABLES
+        or not document.get("id")
     ):
         raise SupabaseOperationError("The requested document is not available.")
     require_success(
-        "delete document file",
-        lambda: client.storage.from_(DOCUMENT_BUCKET).remove(
-            [document["storage_path"]]
-        ),
-    )
-    require_success(
-        "delete document record",
-        lambda: client.table(DOCUMENT_TABLES[document["document_type"]])
+        "delete document",
+        lambda: client.table(DOCUMENT_TABLES[document_type])
         .delete()
         .eq("id", document["id"])
         .eq("user_id", user_id)
@@ -184,8 +178,15 @@ def delete_document(client: Client, user_id: str, document: dict[str, Any]) -> N
 
 def dashboard_statistics(client: Client, user_id: str) -> dict[str, int]:
     counts = {}
+    profile_response = require_success(
+        "count profiles",
+        lambda: client.table("profiles")
+        .select("id", count="exact", head=True)
+        .eq("id", user_id)
+        .execute(),
+    )
+    counts["profiles"] = int(profile_response.count or 0)
     for name, table in (
-        ("profiles", "profiles"),
         ("resumes", "resumes"),
         ("cover_letters", "cover_letters"),
     ):

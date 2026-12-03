@@ -33,7 +33,7 @@ Python 3.12, Streamlit, Supabase Python SDK (Auth, PostgreSQL, and Storage), off
 
 ## Architecture
 
-Streamlit handles navigation and short-lived session state. Supabase Auth supplies a user JWT; each signed-in session gets its own client initialized with the anon key and that user's tokens. `modules/profile_manager.py` and `modules/document_manager.py` perform explicitly user-filtered operations, with PostgreSQL RLS as the authorization boundary and a private Storage bucket for files. Gemini requests and JSON parsing remain isolated in `modules/ai_generator.py`. See [documentation/architecture.md](documentation/architecture.md) and [documentation/supabase_setup.md](documentation/supabase_setup.md).
+Streamlit handles navigation and short-lived session state. Supabase Auth supplies a user JWT; each signed-in session gets its own client initialized with the anon key and that user's tokens. `modules/profile_manager.py` keys the account profile by `profiles.id = auth.uid()`, while `modules/document_manager.py` stores resume JSON and cover-letter text in the existing tables and regenerates PDF/DOCX exports in memory. PostgreSQL RLS remains the authorization boundary. Gemini requests and JSON parsing remain isolated in `modules/ai_generator.py`. See [documentation/architecture.md](documentation/architecture.md) and [documentation/supabase_setup.md](documentation/supabase_setup.md).
 
 ## Installation
 
