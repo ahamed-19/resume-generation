@@ -125,7 +125,7 @@ AI-Resume-Generator/
 
 ## Usage
 
-1. Register or sign in. Email confirmation may be required based on the Supabase Auth project settings.
+1. Register with your full name, email, and password. Verify the confirmation link sent by Supabase, then sign in; unverified sessions cannot open the dashboard. The login page includes a resend-confirmation option.
 2. In **Profile Management**, create one or more profiles, then add education, work experience or internships, projects, skills, and certifications. Save each profile to Supabase.
 3. In **Resume Builder**, select a saved profile, generate resume content if desired, review and edit it, choose a template, and download or save PDF/DOCX versions.
 4. In **Cover Letter Generator**, choose a profile, provide company and role details, generate and edit the letter, then download or save it.

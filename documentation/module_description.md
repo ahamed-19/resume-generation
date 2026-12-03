@@ -3,7 +3,7 @@
 | Module | Responsibility |
 |---|---|
 | `app.py` | Auth gate, navigation, profile and document workflows, validation feedback, previews, AI actions, and downloads. |
-| `modules/auth.py` | Supabase Auth registration, sign-in, sign-out, password reset, and password update helpers. |
+| `modules/auth.py` | Supabase Auth registration with full-name metadata, signup confirmation/resend, verified-email sign-in, sign-out, and password reset/update helpers. |
 | `modules/database.py` | Supabase secret/environment resolution, user-scoped client restoration, and safe operation errors. |
 | `modules/profile_manager.py` | RLS-scoped profile CRUD, atomic profile bundle saves, and resume-data normalization. |
 | `modules/document_manager.py` | User-filtered document metadata and private Storage CRUD, plus dashboard statistics. |

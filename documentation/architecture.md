@@ -2,13 +2,15 @@
 
 ## Workflow
 
-1. The user registers or signs in through Supabase Auth. The app keeps the short-lived access/refresh tokens in Streamlit session state and creates a separate Supabase client for that user.
-2. The user creates or selects a profile. `modules/profile_manager.py` saves the profile and all related education, work/internship, project, skill, and certification records in one database RPC transaction.
-3. Resume Builder and Cover Letter Generator load only profiles belonging to the authenticated user. Form validation and text sanitization run before persistence or AI calls.
-4. Gemini receives only the data needed for an explicitly requested generation action. Prompt templates frame all user/job text as untrusted and require grounded responses. Generated content remains editable.
-5. Resume Preview renders one of the three templates. PDF and DOCX files are generated in memory; the user may download them directly or save them to the private Supabase Storage bucket.
-6. Saved documents have user-owned PostgreSQL metadata. Dashboard counts group PDF/DOCX variants from the same content/template into one generation while counting each saved file as a document.
-7. My Documents retrieves only the signed-in user's records and allows search, type filtering, preview, download, and deletion. Logging out clears user data and cached document bytes from session state.
+1. The user registers with a full name, email, and password through Supabase Auth. Supabase sends a signup confirmation link. The app verifies the returned token hash, then requires a separate email/password login and checks the user's `email_confirmed_at` before allowing access.
+2. The user can resend signup confirmation from the login screen. Duplicate accounts, invalid credentials, unverified email, and expired sessions receive safe, actionable messages.
+3. The app keeps short-lived access/refresh tokens in Streamlit session state, restores them on reruns, and validates the current Supabase user. Every protected page is registered only after verified authentication succeeds.
+4. The user creates or selects a profile. `modules/profile_manager.py` saves the profile and all related education, work/internship, project, skill, and certification records in one database RPC transaction.
+5. Resume Builder and Cover Letter Generator load only profiles belonging to the authenticated user. Form validation and text sanitization run before persistence or AI calls.
+6. Gemini receives only the data needed for an explicitly requested generation action. Prompt templates frame all user/job text as untrusted and require grounded responses. Generated content remains editable.
+7. Resume Preview renders one of the three templates. PDF and DOCX files are generated in memory; the user may download them directly or save them to the private Supabase Storage bucket.
+8. Saved documents have user-owned PostgreSQL metadata. Dashboard counts group PDF/DOCX variants from the same content/template into one generation while counting each saved file as a document.
+9. My Documents retrieves only the signed-in user's records and allows search, type filtering, preview, download, and deletion. Logging out clears user data and cached document bytes from session state.
 
 ## Components
 
@@ -28,6 +30,8 @@
 ## Security boundaries
 
 - The application uses only `SUPABASE_ANON_KEY` (or its publishable-key equivalent), never a service-role key. Authenticated calls carry the signed-in user's JWT.
+- Signup stores the full name as Supabase Auth user metadata; passwords are submitted only to Supabase Auth and are never kept in application state after the request.
+- Email confirmation must be enabled in the Supabase project. Both login and session restoration require an `email_confirmed_at` timestamp. No OTP/MFA sign-in is implemented; signup confirmation and password-reset links are email-link recovery flows.
 - Every user-owned table has RLS enabled, and application queries also filter by `user_id`. Child records use a composite foreign key to prevent attaching another user's profile.
 - Each Streamlit session gets a new Supabase client to avoid sharing SDK auth state between users. Auth tokens and document bytes remain in that session and are cleared on logout.
 - Documents are stored under `<user_id>/<document_id>/<file_name>` in a private bucket. Storage policies restrict access to the matching user folder.

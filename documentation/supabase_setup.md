@@ -42,9 +42,17 @@ The script is repeatable for initial setup and adds the generation-grouping colu
 
 ## 3. Configure Supabase Auth
 
-In **Authentication → URL Configuration**, set the site URL to your deployed Streamlit app URL and add it to the redirect URL allowlist. For local testing, also allow `http://localhost:8501`.
+In **Authentication → Providers → Email**, enable **Confirm email**. This setting is required: the application refuses a session without `email_confirmed_at`, and it also refuses to proceed if Supabase returns an immediate registration session (which indicates confirmation is disabled).
 
-Choose whether email confirmation is required in **Authentication → Providers → Email**. With confirmation enabled, registration asks the user to confirm the email before signing in.
+Set the **Site URL** to the deployed Streamlit app and allowlist it under **Redirect URLs**. Also allow `http://localhost:8501` for local development. Registration and resend-confirmation requests pass the configured application URL as `email_redirect_to`.
+
+In **Authentication → Email Templates → Confirm signup**, set the confirmation link to:
+
+```text
+{{ .SiteURL }}/?token_hash={{ .TokenHash }}&type=signup
+```
+
+The app verifies this token hash with Supabase Auth and then returns the user to the login form. A user must explicitly sign in after confirmation. The login path and restored sessions check `email_confirmed_at` and deny unverified accounts; the login screen always offers a confirmation-email resend action. No OTP or MFA login flow is used.
 
 Password reset uses a token-hash link to return to the application. In **Authentication → Email Templates → Reset Password**, use a link of this form:
 

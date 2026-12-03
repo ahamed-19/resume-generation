@@ -1,4 +1,4 @@
-"""AI Resume Studio: a session-based resume, cover letter, and skills workspace."""
+"""AI Resume Studio: authenticated resume, cover-letter, and skills workspace."""
 
 from __future__ import annotations
 
@@ -25,8 +25,10 @@ from modules.auth import (
     login,
     logout,
     register,
+    resend_confirmation,
     request_password_reset,
     update_password,
+    verify_email_confirmation,
     verify_password_reset,
 )
 from modules.ai_generator import (
@@ -131,6 +133,8 @@ def _initialize_state() -> None:
         "last_saved_document": "",
         "auth_session": None,
         "password_recovery_pending": False,
+        "pending_verification_email": "",
+        "auth_notice": "",
         "preview_document_id": None,
         "entry_counts": {collection: 1 for collection in COLLECTION_FIELDS},
     }
@@ -143,6 +147,8 @@ def _clear_authenticated_state() -> None:
     user_state = {
         "auth_session",
         "password_recovery_pending",
+        "pending_verification_email",
+        "auth_notice",
         "profile",
         "profile_id",
         "profile_revision",
@@ -1066,10 +1072,18 @@ def _redirect_url() -> str:
 
 def _auth_page(client: Any) -> None:
     st.title("AI Resume Studio")
-    st.caption("Sign in to save and manage your profiles and documents.")
+    st.caption("Sign in to securely access your career workspace.")
     query_type = st.query_params.get("type")
     token_hash = st.query_params.get("token_hash")
-    if query_type == "recovery" and token_hash:
+    if query_type == "signup" and token_hash:
+        try:
+            verify_email_confirmation(client, token_hash)
+            st.session_state.auth_notice = "Email verified. You can now sign in."
+            st.query_params.clear()
+        except (SupabaseOperationError, ValueError) as exc:
+            st.error(str(exc))
+            st.query_params.clear()
+    elif query_type == "recovery" and token_hash:
         try:
             st.session_state.auth_session = verify_password_reset(client, token_hash)
             st.session_state.password_recovery_pending = True
@@ -1079,9 +1093,13 @@ def _auth_page(client: Any) -> None:
             st.error(str(exc))
             st.query_params.clear()
 
+    if st.session_state.auth_notice:
+        st.success(st.session_state.auth_notice)
+        st.session_state.auth_notice = ""
+
     if st.session_state.password_recovery_pending:
         st.subheader("Choose a new password")
-        with st.form("password_update_form"):
+        with st.form("password_update_form", clear_on_submit=True):
             password = st.text_input("New password", type="password", max_chars=1024)
             confirmation = st.text_input("Confirm new password", type="password", max_chars=1024)
             submitted = st.form_submit_button("Update password", type="primary")
@@ -1107,19 +1125,23 @@ def _auth_page(client: Any) -> None:
         key="auth_mode",
     )
     if mode == "Sign in":
-        with st.form("login_form"):
-            email = st.text_input("Email address", max_chars=320)
+        with st.form("login_form", clear_on_submit=True):
+            email = st.text_input("Email address", max_chars=320, key="login_email")
             password = st.text_input("Password", type="password", max_chars=1024)
             submitted = st.form_submit_button("Sign in", type="primary")
         if submitted:
             try:
                 st.session_state.auth_session = login(client, email, password)
+                st.session_state.pending_verification_email = ""
                 st.rerun()
             except (SupabaseOperationError, ValueError) as exc:
                 st.error(str(exc))
+                if "verify your email" in str(exc).lower():
+                    st.session_state.pending_verification_email = email.strip().lower()
     elif mode == "Create account":
-        with st.form("register_form"):
-            email = st.text_input("Email address", max_chars=320)
+        with st.form("register_form", clear_on_submit=True):
+            full_name = st.text_input("Full name", max_chars=120)
+            email = st.text_input("Email address", max_chars=320, key="registration_email")
             password = st.text_input("Password", type="password", max_chars=1024)
             confirmation = st.text_input("Confirm password", type="password", max_chars=1024)
             submitted = st.form_submit_button("Create account", type="primary")
@@ -1128,14 +1150,15 @@ def _auth_page(client: Any) -> None:
                 st.error("The passwords do not match.")
             else:
                 try:
-                    session = register(client, email, password)
-                    if session:
-                        st.session_state.auth_session = session
-                        st.rerun()
-                    else:
-                        st.success("Account created. Check your email to confirm it, then sign in.")
+                    register(client, full_name, email, password, _redirect_url())
+                    st.session_state.pending_verification_email = email.strip().lower()
+                    st.success(
+                        "Account created. Check your inbox and verify your email before signing in."
+                    )
                 except (SupabaseOperationError, ValueError) as exc:
                     st.error(str(exc))
+                    if "account was created" in str(exc).lower():
+                        st.session_state.pending_verification_email = email.strip().lower()
     else:
         with st.form("password_reset_form"):
             email = st.text_input("Account email address", max_chars=320)
@@ -1146,6 +1169,29 @@ def _auth_page(client: Any) -> None:
                 st.success("If the account exists, a password reset email has been sent.")
             except (SupabaseOperationError, ValueError) as exc:
                 st.error(str(exc))
+
+    st.divider()
+    st.subheader("Email verification")
+    st.caption(
+        "A verified email is required to open the dashboard. Resend the confirmation "
+        "message if it has expired or did not arrive."
+    )
+    with st.form("resend_confirmation_form"):
+        resend_email = st.text_input(
+            "Email for confirmation",
+            value=st.session_state.pending_verification_email,
+            max_chars=320,
+            key="resend_confirmation_email",
+        )
+        resend_submitted = st.form_submit_button("Resend confirmation email")
+    if resend_submitted:
+        try:
+            resend_confirmation(client, resend_email, _redirect_url())
+            st.success(
+                "If this address has an unverified account, a confirmation email has been sent."
+            )
+        except (SupabaseOperationError, ValueError) as exc:
+            st.error(str(exc))
 
 
 def main() -> None:
@@ -1170,7 +1216,10 @@ def main() -> None:
             st.session_state.auth_session = refreshed_session
             st.session_state.supabase_client = client
         except (SupabaseOperationError, SupabaseConfigurationError) as exc:
+            previous_email = st.session_state.auth_session.get("email", "")
             _clear_authenticated_state()
+            if "not verified" in str(exc).lower():
+                st.session_state.pending_verification_email = previous_email
             st.warning(str(exc))
             _auth_page(client)
             return

@@ -4,7 +4,12 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import modules.database as database
-from modules.auth import login, register
+from modules.auth import (
+    login,
+    register,
+    resend_confirmation,
+    verify_email_confirmation,
+)
 from modules.document_manager import (
     dashboard_statistics,
     download_document,
@@ -119,7 +124,11 @@ class SupabaseConfigurationTests(unittest.TestCase):
             refresh_token="renewed-refresh",
             expires_at=456,
         )
-        user = SimpleNamespace(id="user-1", email="person@example.com")
+        user = SimpleNamespace(
+            id="user-1",
+            email="person@example.com",
+            email_confirmed_at="2026-01-01T00:00:00Z",
+        )
         auth = SimpleNamespace(
             set_session=Mock(return_value=SimpleNamespace(session=auth_session)),
             get_user=Mock(return_value=SimpleNamespace(user=user)),
@@ -136,17 +145,55 @@ class SupabaseConfigurationTests(unittest.TestCase):
         self.assertEqual(restored_session["user_id"], "user-1")
         self.assertEqual(restored_session["access_token"], "renewed-access")
 
+    @patch("modules.database.create_supabase_client")
+    def test_authenticated_client_rejects_unverified_email(self, client_factory):
+        user = SimpleNamespace(
+            id="user-1",
+            email="person@example.com",
+            email_confirmed_at=None,
+        )
+        auth = SimpleNamespace(
+            set_session=Mock(return_value=SimpleNamespace(session=None)),
+            get_user=Mock(return_value=SimpleNamespace(user=user)),
+        )
+        client_factory.return_value = SimpleNamespace(auth=auth)
+
+        with self.assertRaisesRegex(SupabaseOperationError, "email is not verified"):
+            authenticated_client(
+                {"access_token": "access", "refresh_token": "refresh"}
+            )
+
 
 class SupabaseAuthTests(unittest.TestCase):
-    def test_registration_sends_password_only_to_supabase_auth(self):
+    def test_registration_sends_full_name_and_confirmation_redirect(self):
         auth = SimpleNamespace(
-            sign_up=Mock(return_value=SimpleNamespace(session=None, user=None))
+            sign_up=Mock(
+                return_value=SimpleNamespace(
+                    session=None,
+                    user=SimpleNamespace(email_confirmed_at=None),
+                )
+            )
         )
         client = SimpleNamespace(auth=auth)
 
-        self.assertIsNone(register(client, " Person@example.com ", "correct-password"))
+        self.assertIsNone(
+            register(
+                client,
+                "A Person",
+                " Person@example.com ",
+                "correct-password",
+                "https://studio.example/",
+            )
+        )
         auth.sign_up.assert_called_once_with(
-            {"email": "person@example.com", "password": "correct-password"}
+            {
+                "email": "person@example.com",
+                "password": "correct-password",
+                "options": {
+                    "data": {"full_name": "A Person"},
+                    "email_redirect_to": "https://studio.example/",
+                },
+            }
         )
 
     def test_login_returns_only_session_tokens_and_identity(self):
@@ -155,7 +202,11 @@ class SupabaseAuthTests(unittest.TestCase):
             refresh_token="refresh",
             expires_at=123,
         )
-        user = SimpleNamespace(id="user-1", email="person@example.com")
+        user = SimpleNamespace(
+            id="user-1",
+            email="person@example.com",
+            email_confirmed_at="2026-01-01T00:00:00Z",
+        )
         auth = SimpleNamespace(
             sign_in_with_password=Mock(
                 return_value=SimpleNamespace(session=session, user=user)
@@ -174,6 +225,114 @@ class SupabaseAuthTests(unittest.TestCase):
                 "email": "person@example.com",
             },
         )
+
+    def test_login_denies_unverified_email(self):
+        session = SimpleNamespace(
+            access_token="access",
+            refresh_token="refresh",
+            expires_at=123,
+        )
+        user = SimpleNamespace(
+            id="user-1",
+            email="person@example.com",
+            email_confirmed_at=None,
+        )
+        auth = SimpleNamespace(
+            sign_in_with_password=Mock(
+                return_value=SimpleNamespace(session=session, user=user)
+            )
+        )
+
+        with self.assertRaisesRegex(SupabaseOperationError, "verify your email"):
+            login(SimpleNamespace(auth=auth), "person@example.com", "password")
+
+    def test_invalid_password_error_is_safe_and_specific(self):
+        auth = SimpleNamespace(
+            sign_in_with_password=Mock(
+                side_effect=RuntimeError("Invalid login credentials")
+            )
+        )
+        with self.assertRaisesRegex(SupabaseOperationError, "email or password is incorrect"):
+            login(SimpleNamespace(auth=auth), "person@example.com", "password")
+
+    def test_duplicate_registration_error_is_safe_and_specific(self):
+        auth = SimpleNamespace(sign_up=Mock(side_effect=RuntimeError("User already registered")))
+        with self.assertRaisesRegex(SupabaseOperationError, "already exists"):
+            register(
+                SimpleNamespace(auth=auth),
+                "A Person",
+                "person@example.com",
+                "correct-password",
+                "https://studio.example/",
+            )
+
+    def test_registration_validates_full_name_before_auth_request(self):
+        auth = SimpleNamespace(sign_up=Mock())
+        with self.assertRaisesRegex(ValueError, "full name"):
+            register(
+                SimpleNamespace(auth=auth),
+                " ",
+                "person@example.com",
+                "correct-password",
+                "https://studio.example/",
+            )
+        auth.sign_up.assert_not_called()
+
+    def test_registration_rejects_supabase_session_when_confirmation_is_disabled(self):
+        auth = SimpleNamespace(
+            sign_up=Mock(
+                return_value=SimpleNamespace(
+                    session=SimpleNamespace(access_token="unverified-config"),
+                    user=SimpleNamespace(email_confirmed_at=None),
+                )
+            )
+        )
+        with self.assertRaisesRegex(SupabaseOperationError, "confirmation is disabled"):
+            register(
+                SimpleNamespace(auth=auth),
+                "A Person",
+                "person@example.com",
+                "correct-password",
+                "https://studio.example/",
+            )
+
+    def test_resend_confirmation_uses_supabase_signup_resend(self):
+        auth = SimpleNamespace(resend=Mock())
+        resend_confirmation(
+            SimpleNamespace(auth=auth),
+            " Person@example.com ",
+            "https://studio.example/",
+        )
+        auth.resend.assert_called_once_with(
+            {
+                "type": "signup",
+                "email": "person@example.com",
+                "options": {"email_redirect_to": "https://studio.example/"},
+            }
+        )
+
+    def test_confirmation_token_is_verified_as_signup(self):
+        user = SimpleNamespace(email_confirmed_at="2026-01-01T00:00:00Z")
+        auth = SimpleNamespace(
+            verify_otp=Mock(return_value=SimpleNamespace(user=user))
+        )
+        verify_email_confirmation(SimpleNamespace(auth=auth), "confirmation-hash")
+        auth.verify_otp.assert_called_once_with(
+            {"token_hash": "confirmation-hash", "type": "signup"}
+        )
+
+    def test_expired_confirmation_link_is_reported_without_provider_details(self):
+        auth = SimpleNamespace(
+            verify_otp=Mock(side_effect=RuntimeError("Token has expired"))
+        )
+        with self.assertRaisesRegex(
+            SupabaseOperationError,
+            "Could not verify your email confirmation link",
+        ):
+            verify_email_confirmation(
+                SimpleNamespace(auth=auth),
+                "expired-confirmation-hash",
+            )
 
 
 class SupabaseDataTests(unittest.TestCase):

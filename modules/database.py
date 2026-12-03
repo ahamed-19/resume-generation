@@ -64,6 +64,12 @@ def authenticated_client(session: dict[str, Any]) -> tuple[Client, dict[str, Any
         user = getattr(user_response, "user", None)
         if not user or not getattr(user, "id", None):
             raise ValueError("No authenticated user was returned.")
+        if not getattr(user, "email_confirmed_at", None):
+            raise SupabaseOperationError(
+                "Your email is not verified. Verify it before accessing AI Resume Studio."
+            )
+    except SupabaseOperationError:
+        raise
     except Exception as exc:
         raise SupabaseOperationError(
             "Your session could not be restored. Please sign in again."
