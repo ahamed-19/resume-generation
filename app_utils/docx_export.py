@@ -8,7 +8,7 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.shared import Inches, Pt, RGBColor
 
 from templates import TEMPLATES
-from utils.validation import sanitize_text
+from app_utils.validation import sanitize_text
 
 
 def _add_heading(document: Document, title: str, accent: str) -> None:

@@ -17,8 +17,8 @@
 - `modules/prompt_builder.py`: reusable instructions and JSON-serialized untrusted input.
 - `modules/resume_generator.py`, `cover_letter.py`, `skill_analyzer.py`: feature-level services and output checks.
 - `templates/`: shared escaped HTML preview renderer plus Modern, Professional, and Minimalist style definitions.
-- `utils/validation.py`: input constraints and plain-text cleanup.
-- `utils/pdf_export.py`, `docx_export.py`: in-memory PDF and Word output.
+- `app_utils/validation.py`: input constraints and plain-text cleanup.
+- `app_utils/pdf_export.py`, `docx_export.py`: in-memory PDF and Word output.
 - `assets/style.css`: scoped styling for the HTML resume preview.
 - `.streamlit/config.toml`: Streamlit's native light theme and visual tokens.
 

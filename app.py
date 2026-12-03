@@ -19,9 +19,9 @@ from modules.resume_generator import (
 )
 from modules.skill_analyzer import analyze_job_description
 from templates import TEMPLATES, render_resume
-from utils.docx_export import build_resume_docx, build_text_docx
-from utils.pdf_export import build_resume_pdf, build_text_pdf
-from utils.validation import (
+from app_utils.docx_export import build_resume_docx, build_text_docx
+from app_utils.pdf_export import build_resume_pdf, build_text_pdf
+from app_utils.validation import (
     sanitize_text,
     validate_cover_letter,
     validate_resume,

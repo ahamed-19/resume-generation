@@ -31,7 +31,7 @@ Python 3.12, Streamlit, official `google-genai` SDK, `python-dotenv`, `python-do
 
 ## Architecture
 
-Streamlit handles navigation and session state. The UI calls feature services in `modules/`; prompts are maintained in `modules/prompt_builder.py`; Gemini requests and JSON parsing are isolated in `modules/ai_generator.py`. Templates render shared resume data, and `utils/` handles validation and document output. See [documentation/architecture.md](documentation/architecture.md) for the application workflow and trust boundaries.
+Streamlit handles navigation and session state. The UI calls feature services in `modules/`; prompts are maintained in `modules/prompt_builder.py`; Gemini requests and JSON parsing are isolated in `modules/ai_generator.py`. Templates render shared resume data, and `app_utils/` handles validation and document output. See [documentation/architecture.md](documentation/architecture.md) for the application workflow and trust boundaries.
 
 ## Installation
 
@@ -88,7 +88,7 @@ AI-Resume-Generator/
 │   ├── modern.py
 │   ├── professional.py
 │   └── minimalist.py
-├── utils/
+├── app_utils/
 │   ├── __init__.py
 │   ├── validation.py
 │   ├── pdf_export.py

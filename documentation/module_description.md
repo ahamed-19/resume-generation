@@ -12,9 +12,9 @@
 | `templates/modern.py` | Blue-accented Modern template definition. |
 | `templates/professional.py` | Navy-accented Professional template definition. |
 | `templates/minimalist.py` | Neutral Minimalist template definition. |
-| `utils/validation.py` | Text cleanup, email/URL validation, and required form checks. |
-| `utils/pdf_export.py` | ReportLab resume and letter PDFs with wrapped paragraphs and flowing pages. |
-| `utils/docx_export.py` | Formatted in-memory Word document generation. |
+| `app_utils/validation.py` | Text cleanup, email/URL validation, and required form checks. |
+| `app_utils/pdf_export.py` | ReportLab resume and letter PDFs with wrapped paragraphs and flowing pages. |
+| `app_utils/docx_export.py` | Formatted in-memory Word document generation. |
 | `assets/style.css` | Responsive visual refinement without a separate frontend stack. |
 | `.streamlit/config.toml` | Light professional color palette and Streamlit-native typography, spacing, and borders. |
 | `tests/` | Unit tests for validation, prompt safety framing, preview escaping, and document exports. |

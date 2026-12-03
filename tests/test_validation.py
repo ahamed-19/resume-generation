@@ -1,6 +1,6 @@
 import unittest
 
-from utils.validation import (
+from app_utils.validation import (
     sanitize_text,
     validate_cover_letter,
     validate_email,

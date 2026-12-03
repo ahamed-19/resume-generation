@@ -3,8 +3,8 @@ import unittest
 from docx import Document
 
 from templates import TEMPLATES, render_resume
-from utils.docx_export import build_resume_docx, build_text_docx
-from utils.pdf_export import build_resume_pdf, build_text_pdf
+from app_utils.docx_export import build_resume_docx, build_text_docx
+from app_utils.pdf_export import build_resume_pdf, build_text_pdf
 
 
 class DocumentExportTests(unittest.TestCase):

@@ -16,7 +16,7 @@ from reportlab.platypus import (
 )
 
 from templates import TEMPLATES
-from utils.validation import sanitize_text
+from app_utils.validation import sanitize_text
 
 
 def _paragraph(value: Any, style: ParagraphStyle) -> Paragraph:
