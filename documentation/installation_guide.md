@@ -18,7 +18,7 @@ python -m pip install -r requirements.txt
 if (-not (Test-Path .env)) { Copy-Item .env.example .env } else { Write-Host ".env already exists; leaving it unchanged." }
 ```
 
-Edit `.env` and set `GEMINI_API_KEY` to your own key. Do not commit `.env`.
+For local development, edit `.env` and set `GEMINI_API_KEY` to your own key. Do not commit `.env`. For Streamlit Community Cloud, add `GEMINI_API_KEY` under the deployed app's **Settings → Secrets**. Optionally set `GEMINI_MODEL` in the environment or secrets; it defaults to `gemini-2.5-flash`.
 
 Run the app:
 

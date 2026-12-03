@@ -49,7 +49,7 @@ If you already have a virtual environment, activate and keep using it rather tha
 
 ## Environment setup and Gemini API
 
-Set `GEMINI_API_KEY` in the untracked local `.env` file or process environment. Never commit or share the key. `GEMINI_MODEL` is optional and defaults to `gemini-2.5-flash`.
+For local development, set `GEMINI_API_KEY` in the untracked `.env` file or process environment. On Streamlit Community Cloud, add `GEMINI_API_KEY` to the app's **Settings → Secrets**. `GEMINI_MODEL` can be set in the same secrets or environment and defaults to `gemini-2.5-flash`. Never commit or share the API key.
 
 ```dotenv
 GEMINI_API_KEY=your_gemini_api_key_here

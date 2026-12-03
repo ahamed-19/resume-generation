@@ -6,10 +6,12 @@ import re
 from typing import Any
 
 import httpx
+import streamlit as st
 from dotenv import load_dotenv
 from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
+from streamlit.errors import StreamlitSecretNotFoundError
 
 
 class GeminiConfigurationError(RuntimeError):
@@ -20,15 +22,28 @@ class GeminiGenerationError(RuntimeError):
     """Raised when Gemini fails or returns invalid structured content."""
 
 
+def _streamlit_secret(name: str) -> str:
+    """Return a configured Streamlit secret, or an empty string when secrets are absent."""
+    try:
+        value = st.secrets.get(name)
+    except StreamlitSecretNotFoundError:
+        return ""
+    return value.strip() if isinstance(value, str) else ""
+
+
 def _client() -> tuple[genai.Client, str]:
     load_dotenv()
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    api_key = (_streamlit_secret("GEMINI_API_KEY") or os.getenv("GEMINI_API_KEY", "")).strip()
     if not api_key:
         raise GeminiConfigurationError(
-            "Gemini is not configured. Add GEMINI_API_KEY to your local .env file "
-            "or environment, then restart the app."
+            "Gemini is not configured. Set GEMINI_API_KEY in your local .env file or "
+            "environment, or add it to Streamlit Community Cloud secrets."
         )
-    model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
+    model = (
+        _streamlit_secret("GEMINI_MODEL")
+        or os.getenv("GEMINI_MODEL", "")
+        or "gemini-2.5-flash"
+    ).strip()
     if not model:
         raise GeminiConfigurationError("GEMINI_MODEL cannot be empty.")
     try:

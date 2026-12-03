@@ -1,11 +1,15 @@
 import os
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, patch, sentinel
 
+from streamlit.errors import StreamlitSecretNotFoundError
+
+import modules.ai_generator as ai_generator
 from modules.ai_generator import (
     GeminiConfigurationError,
     GeminiGenerationError,
+    _client,
     generate_json,
 )
 from modules.skill_analyzer import analyze_job_description
@@ -26,7 +30,10 @@ class GeminiParsingTests(unittest.TestCase):
 
     @patch("modules.ai_generator.load_dotenv")
     def test_missing_api_key_is_a_clear_configuration_error(self, _load_dotenv):
-        with patch.dict(os.environ, {}, clear=True):
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch.object(ai_generator, "st", SimpleNamespace(secrets={})),
+        ):
             with self.assertRaisesRegex(GeminiConfigurationError, "GEMINI_API_KEY"):
                 generate_json("prompt")
 
@@ -42,6 +49,89 @@ class GeminiParsingTests(unittest.TestCase):
         client_factory.return_value = (client, "gemini-test")
         with self.assertRaisesRegex(GeminiGenerationError, "valid JSON"):
             generate_json("prompt")
+
+
+class GeminiConfigurationTests(unittest.TestCase):
+    @patch("modules.ai_generator.genai.Client")
+    @patch("modules.ai_generator.load_dotenv")
+    def test_local_dotenv_values_configure_client(self, load_dotenv, client_factory):
+        def load_local_environment():
+            os.environ["GEMINI_API_KEY"] = "unit-test-local-key"
+            os.environ["GEMINI_MODEL"] = "local-model"
+
+        load_dotenv.side_effect = load_local_environment
+        client_factory.return_value = sentinel.client
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch.object(ai_generator, "st", SimpleNamespace(secrets={})),
+        ):
+            client, model = _client()
+
+        self.assertIs(client, sentinel.client)
+        self.assertEqual(model, "local-model")
+        load_dotenv.assert_called_once_with()
+        client_factory.assert_called_once()
+        self.assertEqual(
+            client_factory.call_args.kwargs["api_key"],
+            "unit-test-local-key",
+        )
+
+    @patch("modules.ai_generator.genai.Client")
+    @patch("modules.ai_generator.load_dotenv")
+    def test_streamlit_secrets_configure_client(self, _load_dotenv, client_factory):
+        client_factory.return_value = sentinel.client
+        secrets = {
+            "GEMINI_API_KEY": "unit-test-cloud-key",
+            "GEMINI_MODEL": "cloud-model",
+        }
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "GEMINI_API_KEY": "environment-key",
+                    "GEMINI_MODEL": "environment-model",
+                },
+                clear=True,
+            ),
+            patch.object(ai_generator, "st", SimpleNamespace(secrets=secrets)),
+        ):
+            client, model = _client()
+
+        self.assertIs(client, sentinel.client)
+        self.assertEqual(model, "cloud-model")
+        self.assertEqual(
+            client_factory.call_args.kwargs["api_key"],
+            "unit-test-cloud-key",
+        )
+
+    @patch("modules.ai_generator.genai.Client")
+    @patch("modules.ai_generator.load_dotenv")
+    def test_model_defaults_when_not_configured(self, _load_dotenv, client_factory):
+        client_factory.return_value = sentinel.client
+        with (
+            patch.dict(os.environ, {"GEMINI_API_KEY": "unit-test-key"}, clear=True),
+            patch.object(ai_generator, "st", SimpleNamespace(secrets={})),
+        ):
+            _, model = _client()
+
+        self.assertEqual(model, "gemini-2.5-flash")
+
+    @patch("modules.ai_generator.load_dotenv")
+    def test_missing_secrets_and_environment_raise_clear_error(self, _load_dotenv):
+        class MissingSecrets:
+            @property
+            def secrets(self):
+                raise StreamlitSecretNotFoundError("No secrets configured")
+
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch.object(ai_generator, "st", MissingSecrets()),
+        ):
+            with self.assertRaisesRegex(
+                GeminiConfigurationError,
+                "local .env file or environment.*Streamlit Community Cloud secrets",
+            ):
+                _client()
 
 
 class SkillAnalysisTests(unittest.TestCase):

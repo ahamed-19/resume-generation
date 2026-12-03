@@ -629,7 +629,10 @@ def _dashboard_page() -> None:
     actions[0].markdown("**01 · Build your profile**  \nAdd education, experience, projects, and skills.")
     actions[1].markdown("**02 · Refine with AI**  \nGenerate grounded resume and cover-letter content.")
     actions[2].markdown("**03 · Review & export**  \nChoose a template, edit, and download PDF or Word.")
-    st.info("Gemini features need a GEMINI_API_KEY. Profile editing and document export remain available without one.")
+    st.info(
+        "Gemini features need GEMINI_API_KEY in your local .env file or Streamlit "
+        "Community Cloud secrets. Profile editing and document export remain available without one."
+    )
 
 
 def main() -> None:

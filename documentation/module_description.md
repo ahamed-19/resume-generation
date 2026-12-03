@@ -3,7 +3,7 @@
 | Module | Responsibility |
 |---|---|
 | `app.py` | Sidebar navigation, form submission, validation feedback, session-state profile, preview, AI action orchestration, and downloads. |
-| `modules/ai_generator.py` | Loads `GEMINI_API_KEY` and optional `GEMINI_MODEL`, sets a request timeout, calls the official `google-genai` SDK, and parses JSON. |
+| `modules/ai_generator.py` | Loads local `.env` values and Streamlit secrets, resolves `GEMINI_API_KEY` and optional `GEMINI_MODEL`, sets a request timeout, calls the official `google-genai` SDK, and parses JSON. |
 | `modules/prompt_builder.py` | Creates reusable, grounded instructions for resume, summary, project, experience, cover-letter, and job-skill requests. User values are JSON encoded and labeled untrusted. |
 | `modules/resume_generator.py` | Generates full resume copy or improves individual sections, then validates output types and entry counts. |
 | `modules/cover_letter.py` | Requests and validates a non-empty structured cover-letter response. |
