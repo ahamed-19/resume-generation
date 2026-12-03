@@ -16,22 +16,24 @@ Creating targeted, consistent application materials is time-consuming. This proj
 
 ## Features
 
-- Dashboard with profile and document status.
+- Supabase Auth with registration, sign-in, password reset, and session restoration.
+- Persistent, user-owned profiles and records; PostgreSQL row-level security isolates each account.
+- Dashboard statistics and recent documents loaded from Supabase.
 - Resume Builder for personal and professional details, skills, and repeatable education, experience, project, and certification records.
 - Gemini generation for resume content, summaries, project and experience descriptions, and cover letters.
 - Job-description skill extraction, user-skill matches, gaps, transferable skills, learning suggestions, and project ideas.
 - Estimated compatibility percentage, explicitly not a guaranteed ATS score.
 - Modern, Professional, and Minimalist resume previews.
-- Editable content and in-memory PDF and DOCX downloads for resumes and cover letters.
-- Session-only profile/document state; no database or automatic profile persistence.
+- Editable previews and PDF/DOCX downloads for resumes and cover letters.
+- Private Supabase Storage for saved documents, with searchable, filterable, downloadable, and deletable document records.
 
 ## Technology stack
 
-Python 3.12, Streamlit, official `google-genai` SDK, `python-dotenv`, `python-docx`, ReportLab, HTML/CSS, JSON, Git, and GitHub.
+Python 3.12, Streamlit, Supabase Python SDK (Auth, PostgreSQL, and Storage), official `google-genai` SDK, `python-dotenv`, `python-docx`, ReportLab, HTML/CSS, JSON, Git, and GitHub.
 
 ## Architecture
 
-Streamlit handles navigation and session state. The UI calls feature services in `modules/`; prompts are maintained in `modules/prompt_builder.py`; Gemini requests and JSON parsing are isolated in `modules/ai_generator.py`. Templates render shared resume data, and `app_utils/` handles validation and document output. See [documentation/architecture.md](documentation/architecture.md) for the application workflow and trust boundaries.
+Streamlit handles navigation and short-lived session state. Supabase Auth supplies a user JWT; each signed-in session gets its own client initialized with the anon key and that user's tokens. `modules/profile_manager.py` and `modules/document_manager.py` perform explicitly user-filtered operations, with PostgreSQL RLS as the authorization boundary and a private Storage bucket for files. Gemini requests and JSON parsing remain isolated in `modules/ai_generator.py`. See [documentation/architecture.md](documentation/architecture.md) and [documentation/supabase_setup.md](documentation/supabase_setup.md).
 
 ## Installation
 
@@ -54,9 +56,13 @@ For local development, set `GEMINI_API_KEY` in the untracked `.env` file or proc
 ```dotenv
 GEMINI_API_KEY=your_gemini_api_key_here
 GEMINI_MODEL=gemini-2.5-flash
+SUPABASE_URL=https://your-project.supabase.co
+SUPABASE_ANON_KEY=your_supabase_anon_key_here
 ```
 
-Without a configured key, the app provides a clear message when an AI action is selected; profile entry and document export still work. It does not substitute mock output for Gemini.
+Configure all four values locally in `.env`, or in Streamlit Community Cloud **Settings → Secrets**. Use only the Supabase anon/publishable key in the application; never use a service-role key. Apply `supabase/schema.sql` to the Supabase project before starting the app. Follow [the Supabase setup guide](documentation/supabase_setup.md) for Auth email and password-reset configuration.
+
+Without Gemini configuration, AI actions show a clear message and do not substitute mock output. Without Supabase configuration, the app shows a configuration error because authentication, persistence, and documents require the database.
 
 ## Run the application
 
@@ -77,7 +83,11 @@ AI-Resume-Generator/
 │   └── config.toml
 ├── modules/
 │   ├── __init__.py
+│   ├── auth.py
 │   ├── ai_generator.py
+│   ├── database.py
+│   ├── document_manager.py
+│   ├── profile_manager.py
 │   ├── prompt_builder.py
 │   ├── resume_generator.py
 │   ├── cover_letter.py
@@ -97,26 +107,30 @@ AI-Resume-Generator/
 │   └── style.css
 ├── tests/
 │   ├── __init__.py
+│   ├── test_supabase_services.py
 │   ├── test_ai_services.py
 │   ├── test_validation.py
 │   ├── test_prompts.py
 │   └── test_documents.py
+├── supabase/
+│   └── schema.sql
 └── documentation/
     ├── project_overview.md
     ├── architecture.md
     ├── module_description.md
     ├── prompts.md
-    └── installation_guide.md
+    ├── installation_guide.md
+    └── supabase_setup.md
 ```
 
 ## Usage
 
-1. Open **Resume Builder**, complete required name and valid email fields, add any number of record rows, then save.
-2. Optionally select **Generate ATS-friendly resume content**. AI content appears in **Resume Preview**, where each generated section can be reviewed and edited.
-3. Choose a resume template and download the PDF or DOCX.
-4. Fill the **Cover Letter Generator** form and review/edit the result before exporting.
-5. Add a job description in **AI Skill Suggestions** to view skill matches, gaps, transferables, and recommendations. Suggested skills are never added to your resume.
-6. Open **My Documents** to retrieve prepared files again during the current session.
+1. Register or sign in. Email confirmation may be required based on the Supabase Auth project settings.
+2. In **Profile Management**, create one or more profiles, then add education, work experience or internships, projects, skills, and certifications. Save each profile to Supabase.
+3. In **Resume Builder**, select a saved profile, generate resume content if desired, review and edit it, choose a template, and download or save PDF/DOCX versions.
+4. In **Cover Letter Generator**, choose a profile, provide company and role details, generate and edit the letter, then download or save it.
+5. In **AI Skill Suggestions**, choose a profile and analyze a job description. Matches and recommendations are separate; suggestions are never added to actual skills.
+6. Use **My Documents** to search, filter, preview, download, or delete saved files. Dashboard totals reflect saved profiles, unique resume/cover-letter generations, and saved file records.
 
 ## Tests
 
@@ -124,11 +138,11 @@ AI-Resume-Generator/
 python -m unittest discover -s tests -v
 ```
 
-The test suite covers validation, prompt data framing, Gemini response parsing and missing-key behavior, skill matching, preview escaping, and PDF/DOCX export. Live Gemini requests require a valid API key and network access; they are not called by offline unit tests.
+The test suite covers validation, prompt data framing, Gemini response parsing and missing-key behavior, skill matching, preview escaping, PDF/DOCX export, Supabase configuration precedence, user-scoped data operations, document grouping, and auth session handling. Live Supabase and Gemini requests require project credentials and network access; they are not called by offline unit tests.
 
 ## Limitations
 
-- The application has no account system or persistent document storage; session data is discarded when the session ends.
+- Authentication, profiles, and saved documents depend on the configured Supabase project and its policies. This repository cannot verify live persistence or cross-account isolation without project credentials and separate test accounts.
 - Gemini availability, quota, latency, and generated quality depend on Google's service and the configured model.
 - Always verify AI-generated text. No generated content should be treated as proof of a qualification.
 - The skill compatibility indicator is a transparent estimate from detected requirement matches, not a hiring guarantee or proprietary ATS score.
@@ -136,10 +150,9 @@ The test suite covers validation, prompt data framing, Gemini response parsing a
 
 ## Future enhancements
 
-- Optional encrypted, user-controlled profile persistence.
 - Additional ATS-friendly layouts and accessibility review.
 - More granular job-specific keyword comparison and manual skill-match correction.
-- Deployment configuration with authentication, rate limiting, and operational monitoring.
+- Rate limiting, additional ATS-friendly layouts, and operational monitoring.
 
 ## Documentation
 
@@ -148,3 +161,4 @@ The test suite covers validation, prompt data framing, Gemini response parsing a
 - [Module descriptions](documentation/module_description.md)
 - [Prompts used by the app](documentation/prompts.md)
 - [Installation guide](documentation/installation_guide.md)
+- [Supabase setup and security](documentation/supabase_setup.md)

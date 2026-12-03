@@ -3,18 +3,58 @@
 from __future__ import annotations
 
 import re
+import hashlib
+import json
+import uuid
 from datetime import datetime
+from urllib.parse import urlsplit, urlunsplit
 from typing import Any
 
 import streamlit as st
 from reportlab.platypus.doctemplate import LayoutError
 
+from app_utils.docx_export import build_resume_docx, build_text_docx
+from app_utils.pdf_export import build_resume_pdf, build_text_pdf
+from app_utils.validation import (
+    sanitize_text,
+    validate_cover_letter,
+    validate_email,
+    validate_resume,
+)
+from modules.auth import (
+    login,
+    logout,
+    register,
+    request_password_reset,
+    update_password,
+    verify_password_reset,
+)
 from modules.ai_generator import (
     GeminiConfigurationError,
     GeminiGenerationError,
-    is_gemini_configured,
 )
 from modules.cover_letter import generate_cover_letter
+from modules.database import (
+    SupabaseConfigurationError,
+    SupabaseOperationError,
+    authenticated_client,
+    create_supabase_client,
+    setting,
+)
+from modules.document_manager import (
+    dashboard_statistics,
+    delete_document,
+    download_document,
+    list_documents,
+    save_document,
+)
+from modules.profile_manager import (
+    delete_profile,
+    get_profile,
+    list_profiles,
+    profile_to_resume,
+    save_profile,
+)
 from modules.resume_generator import (
     generate_professional_summary,
     generate_resume_content,
@@ -23,18 +63,14 @@ from modules.resume_generator import (
 )
 from modules.skill_analyzer import analyze_job_description
 from resume_templates import TEMPLATES, render_resume
-from app_utils.docx_export import build_resume_docx, build_text_docx
-from app_utils.pdf_export import build_resume_pdf, build_text_pdf
-from app_utils.validation import (
-    sanitize_text,
-    validate_cover_letter,
-    validate_resume,
-)
 
 
 COLLECTION_FIELDS = {
     "education": ["degree", "institution", "graduation_year", "grade"],
-    "experiences": ["company", "job_title", "duration", "responsibilities", "achievements"],
+    "experiences": [
+        "employment_type", "company", "job_title", "duration",
+        "responsibilities", "achievements",
+    ],
     "projects": ["title", "description", "technologies", "url"],
     "certifications": ["name", "issuer", "date"],
 }
@@ -51,6 +87,7 @@ COLLECTION_SINGULAR_LABELS = {
     "certifications": "certification",
 }
 FIELD_LABELS = {
+    "employment_type": "Experience type",
     "company": "Company name",
     "job_title": "Job title",
     "degree": "Degree",
@@ -63,11 +100,27 @@ FIELD_LABELS = {
     "issuer": "Issuing organization",
     "date": "Completion date",
 }
+FIELD_MAX_LENGTHS = {
+    "company": 160,
+    "job_title": 160,
+    "degree": 160,
+    "institution": 240,
+    "graduation_year": 20,
+    "grade": 60,
+    "technologies": 2000,
+    "url": 2048,
+    "name": 200,
+    "issuer": 200,
+    "date": 100,
+}
+PAGE_TARGETS: dict[str, Any] = {}
 
 
 def _initialize_state() -> None:
     defaults = {
         "profile": {},
+        "profile_id": None,
+        "profile_revision": 0,
         "resume_content": {},
         "resume_revision": 0,
         "show_resume_preview": False,
@@ -75,13 +128,46 @@ def _initialize_state() -> None:
         "cover_letter": "",
         "cover_letter_revision": 0,
         "skill_analysis": None,
-        "documents": [],
         "last_saved_document": "",
+        "auth_session": None,
+        "password_recovery_pending": False,
+        "preview_document_id": None,
         "entry_counts": {collection: 1 for collection in COLLECTION_FIELDS},
     }
     for key, value in defaults.items():
         if key not in st.session_state:
             st.session_state[key] = value
+
+
+def _clear_authenticated_state() -> None:
+    user_state = {
+        "auth_session",
+        "password_recovery_pending",
+        "profile",
+        "profile_id",
+        "profile_revision",
+        "resume_content",
+        "resume_revision",
+        "show_resume_preview",
+        "selected_template",
+        "cover_letter",
+        "cover_letter_revision",
+        "cover_letter_details",
+        "skill_analysis",
+        "preview_document_id",
+        "pending_delete_document",
+        "entry_counts",
+        "resume_generation_fingerprint",
+        "resume_generation_id",
+        "cover_letter_generation_fingerprint",
+        "cover_letter_generation_id",
+        "supabase_client",
+    }
+    for key in list(st.session_state):
+        if key in user_state or key.startswith(
+            ("download_data_", "profile_", "resume_", "letter_", "skills_", "document_")
+        ):
+            st.session_state.pop(key, None)
 
 
 def _split_skills(value: str) -> list[str]:
@@ -100,6 +186,31 @@ def _add_record(collection: str) -> None:
     st.session_state.entry_counts = counts
 
 
+def _remove_record(collection: str, index: int) -> None:
+    profile = dict(st.session_state.profile)
+    records = list(profile.get(collection, []))
+    if 0 <= index < len(records):
+        records.pop(index)
+    profile[collection] = records
+    st.session_state.profile = profile
+    counts = dict(st.session_state.entry_counts)
+    counts[collection] = max(1, len(records))
+    st.session_state.entry_counts = counts
+    st.session_state.profile_revision += 1
+
+
+def _start_new_profile() -> None:
+    st.session_state.profile_id = None
+    st.session_state.profile = {}
+    st.session_state.profile_revision += 1
+    st.session_state.resume_content = {}
+    st.session_state.show_resume_preview = False
+    st.session_state.entry_counts = {collection: 1 for collection in COLLECTION_FIELDS}
+    for key in ("profile_management_selector", "resume_profile_selector", "letter_profile_selector"):
+        if key in st.session_state:
+            st.session_state[key] = ""
+
+
 def _record_editor(collection: str, saved: list[dict[str, Any]]) -> list[dict[str, str]]:
     fields = COLLECTION_FIELDS[collection]
     counts = dict(st.session_state.entry_counts)
@@ -107,6 +218,7 @@ def _record_editor(collection: str, saved: list[dict[str, Any]]) -> list[dict[st
     counts[collection] = count
     st.session_state.entry_counts = counts
     records: list[dict[str, str]] = []
+    revision = st.session_state.profile_revision
     for index in range(count):
         source = saved[index] if index < len(saved) else {}
         with st.expander(
@@ -118,21 +230,41 @@ def _record_editor(collection: str, saved: list[dict[str, Any]]) -> list[dict[st
                 columns = st.columns(2)
                 for column, field in zip(columns, fields[start : start + 2]):
                     label = FIELD_LABELS.get(field, field.replace("_", " ").capitalize())
-                    key = f"profile_{collection}_{index}_{field}"
-                    if field in {"description", "responsibilities", "achievements"}:
+                    key = f"profile_{revision}_{collection}_{index}_{field}"
+                    if field == "employment_type":
+                        value = column.selectbox(
+                            label,
+                            ["work", "internship"],
+                            format_func=lambda item: {
+                                "work": "Work experience",
+                                "internship": "Internship",
+                            }[item],
+                            index=0 if source.get(field, "work") == "work" else 1,
+                            key=key,
+                        )
+                    elif field in {"description", "responsibilities", "achievements"}:
                         value = column.text_area(
                             label,
                             value=source.get(field, ""),
                             key=key,
                             height=90,
+                            max_chars=5000,
                         )
                     else:
                         value = column.text_input(
                             label,
                             value=source.get(field, ""),
                             key=key,
+                            max_chars=FIELD_MAX_LENGTHS.get(field, 200),
                         )
-                    record[field] = sanitize_text(value)
+                    record[field] = sanitize_text(value, FIELD_MAX_LENGTHS.get(field, 5000))
+            st.button(
+                f"Remove {COLLECTION_SINGULAR_LABELS[collection]} record",
+                key=f"remove_{revision}_{collection}_{index}",
+                on_click=_remove_record,
+                args=(collection, index),
+                type="tertiary",
+            )
         if any(record.values()):
             records.append(record)
     st.button(
@@ -144,31 +276,103 @@ def _record_editor(collection: str, saved: list[dict[str, Any]]) -> list[dict[st
     return records
 
 
-def _build_resume_profile_page() -> None:
-    st.title("Resume Builder")
-    st.caption("Add your real details first. Your information stays in this app session.")
+def _blank_profile() -> dict[str, Any]:
+    return {
+        "full_name": "",
+        "email": "",
+        "phone": "",
+        "location": "",
+        "linkedin": "",
+        "github": "",
+        "portfolio": "",
+        "target_role": "",
+        "professional_summary": "",
+        "career_objective": "",
+        "programming_languages": [],
+        "frameworks": [],
+        "databases": [],
+        "tools": [],
+        "soft_skills": [],
+        **{collection: [] for collection in COLLECTION_FIELDS},
+    }
+
+
+def _choose_profile(client: Any, user_id: str, key: str) -> list[dict[str, Any]]:
+    profiles = list_profiles(client, user_id)
+    labels = {
+        item["id"]: f"{item.get('full_name', 'Untitled')} — {item.get('target_role') or item.get('email', '')}"
+        for item in profiles
+    }
+    valid_ids = {item["id"] for item in profiles}
+    if key not in st.session_state or st.session_state[key] not in valid_ids | {""}:
+        st.session_state[key] = (
+            st.session_state.profile_id
+            if st.session_state.profile_id in valid_ids
+            else ""
+        )
+    elif (
+        not st.session_state[key]
+        and st.session_state.profile_id in valid_ids
+        and st.session_state.profile
+    ):
+        st.session_state[key] = st.session_state.profile_id
+    selected_id = st.selectbox(
+        "Select a saved profile",
+        [""] + [item["id"] for item in profiles],
+        format_func=lambda value: "Choose a profile" if not value else labels[value],
+        key=key,
+    )
+    if selected_id and selected_id != st.session_state.profile_id:
+        profile = get_profile(client, user_id, selected_id)
+        if profile:
+            st.session_state.profile_id = selected_id
+            st.session_state.profile = profile_to_resume(profile)
+            st.session_state.profile_revision += 1
+            st.session_state.resume_content = {}
+            st.session_state.show_resume_preview = False
+            st.session_state.cover_letter = ""
+            st.session_state.cover_letter_details = {}
+            st.session_state.skill_analysis = None
+            st.session_state.entry_counts = {
+                collection: max(1, len(profile.get(collection, [])))
+                for collection in COLLECTION_FIELDS
+            }
+    elif not selected_id and st.session_state.profile_id is None:
+        st.session_state.profile = _blank_profile()
+    elif not selected_id and st.session_state.profile_id:
+        _start_new_profile()
+    return profiles
+
+
+def _render_profile_editor(
+    client: Any,
+    user_id: str,
+    *,
+    allow_resume_generation: bool,
+) -> None:
     profile = st.session_state.profile
+    revision = st.session_state.profile_revision
 
     st.subheader("Personal information")
     name_col, email_col = st.columns(2)
-    full_name = name_col.text_input("Full name", value=profile.get("full_name", ""), max_chars=120, key="profile_full_name")
-    email = email_col.text_input("Email", value=profile.get("email", ""), max_chars=320, key="profile_email")
+    full_name = name_col.text_input("Full name", value=profile.get("full_name", ""), max_chars=120, key=f"profile_{revision}_full_name")
+    email = email_col.text_input("Email", value=profile.get("email", ""), max_chars=320, key=f"profile_{revision}_email")
     phone_col, location_col = st.columns(2)
-    phone = phone_col.text_input("Phone number", value=profile.get("phone", ""), max_chars=60, key="profile_phone")
-    location = location_col.text_input("Location", value=profile.get("location", ""), max_chars=160, key="profile_location")
+    phone = phone_col.text_input("Phone number", value=profile.get("phone", ""), max_chars=60, key=f"profile_{revision}_phone")
+    location = location_col.text_input("Location", value=profile.get("location", ""), max_chars=160, key=f"profile_{revision}_location")
     linkedin, github, portfolio = st.columns(3)
-    linkedin_url = linkedin.text_input("LinkedIn URL", value=profile.get("linkedin", ""), max_chars=2048, key="profile_linkedin")
-    github_url = github.text_input("GitHub URL", value=profile.get("github", ""), max_chars=2048, key="profile_github")
-    portfolio_url = portfolio.text_input("Portfolio URL", value=profile.get("portfolio", ""), max_chars=2048, key="profile_portfolio")
+    linkedin_url = linkedin.text_input("LinkedIn URL", value=profile.get("linkedin", ""), max_chars=2048, key=f"profile_{revision}_linkedin")
+    github_url = github.text_input("GitHub URL", value=profile.get("github", ""), max_chars=2048, key=f"profile_{revision}_github")
+    portfolio_url = portfolio.text_input("Portfolio URL", value=profile.get("portfolio", ""), max_chars=2048, key=f"profile_{revision}_portfolio")
 
     st.subheader("Professional information")
-    role = st.text_input("Target job role", value=profile.get("target_role", ""), max_chars=160, key="profile_target_role")
+    role = st.text_input("Target job role", value=profile.get("target_role", ""), max_chars=160, key=f"profile_{revision}_target_role")
     summary = st.text_area(
         "Professional summary",
         value=profile.get("professional_summary", ""),
         max_chars=5000,
         height=110,
-        key="profile_summary",
+        key=f"profile_{revision}_summary",
         help="A concise summary of your background and strengths.",
     )
     objective = st.text_area(
@@ -176,67 +380,84 @@ def _build_resume_profile_page() -> None:
         value=profile.get("career_objective", ""),
         max_chars=5000,
         height=90,
-        key="profile_objective",
+        key=f"profile_{revision}_objective",
     )
     st.subheader("Skills")
     skill_cols = st.columns(2)
     programming = skill_cols[0].text_area(
-        "Programming languages", value=", ".join(profile.get("programming_languages", [])), height=76, key="profile_programming"
+        "Programming languages", value=", ".join(profile.get("programming_languages", [])), height=76, max_chars=3000, key=f"profile_{revision}_programming"
     )
     frameworks = skill_cols[1].text_area(
-        "Frameworks", value=", ".join(profile.get("frameworks", [])), height=76, key="profile_frameworks"
+        "Frameworks", value=", ".join(profile.get("frameworks", [])), height=76, max_chars=3000, key=f"profile_{revision}_frameworks"
     )
     databases = skill_cols[0].text_area(
-        "Databases", value=", ".join(profile.get("databases", [])), height=76, key="profile_databases"
+        "Databases", value=", ".join(profile.get("databases", [])), height=76, max_chars=3000, key=f"profile_{revision}_databases"
     )
     tools = skill_cols[1].text_area(
-        "Development tools", value=", ".join(profile.get("tools", [])), height=76, key="profile_tools"
+        "Development tools", value=", ".join(profile.get("tools", [])), height=76, max_chars=3000, key=f"profile_{revision}_tools"
     )
     soft_skills = st.text_input(
-        "Soft skills", value=", ".join(profile.get("soft_skills", [])), key="profile_soft_skills"
+        "Soft skills", value=", ".join(profile.get("soft_skills", [])), max_chars=3000, key=f"profile_{revision}_soft_skills"
     )
 
-    editors = {}
+    editors: dict[str, list[dict[str, str]]] = {}
     for collection in COLLECTION_FIELDS:
         with st.expander(COLLECTION_LABELS[collection], expanded=collection == "education"):
             editors[collection] = _record_editor(collection, profile.get(collection, []))
 
-    submitted = st.button("Save resume details", type="primary", width="stretch", key="save_profile")
-    if submitted:
+    if st.button("Save profile changes", type="primary", width="stretch", key=f"save_profile_{revision}"):
         updated = {
-            "full_name": sanitize_text(full_name),
-            "email": sanitize_text(email),
-            "phone": sanitize_text(phone),
-            "location": sanitize_text(location),
-            "linkedin": sanitize_text(linkedin_url),
-            "github": sanitize_text(github_url),
-            "portfolio": sanitize_text(portfolio_url),
-            "target_role": sanitize_text(role),
-            "professional_summary": sanitize_text(summary),
-            "career_objective": sanitize_text(objective),
+            "id": st.session_state.profile_id,
+            "full_name": sanitize_text(full_name, 120),
+            "email": sanitize_text(email, 320).lower(),
+            "phone": sanitize_text(phone, 60),
+            "location": sanitize_text(location, 160),
+            "linkedin": sanitize_text(linkedin_url, 2048),
+            "github": sanitize_text(github_url, 2048),
+            "portfolio": sanitize_text(portfolio_url, 2048),
+            "target_role": sanitize_text(role, 160),
+            "professional_summary": sanitize_text(summary, 5000),
+            "career_objective": sanitize_text(objective, 5000),
             "programming_languages": _split_skills(programming),
             "frameworks": _split_skills(frameworks),
             "databases": _split_skills(databases),
             "tools": _split_skills(tools),
             "soft_skills": _split_skills(soft_skills),
+            **editors,
         }
-        updated.update(editors)
         errors = validate_resume(updated)
         if errors:
             for error in errors:
                 st.error(error)
         else:
-            st.session_state.profile = updated
-            counts = dict(st.session_state.entry_counts)
-            for collection, records in updated.items():
-                if collection in COLLECTION_FIELDS:
-                    counts[collection] = max(counts.get(collection, 1), len(records), 1)
-            st.session_state.entry_counts = counts
-            st.session_state.resume_content = {}
-            st.session_state.resume_revision += 1
-            st.success("Resume details saved.")
+            updated["skills"] = [
+                {"category": category, "name": name}
+                for field, category in (
+                    ("programming_languages", "programming_language"),
+                    ("frameworks", "framework"),
+                    ("databases", "database"),
+                    ("tools", "tool"),
+                    ("soft_skills", "soft_skill"),
+                )
+                for name in updated[field]
+            ]
+            try:
+                with st.spinner("Saving profile..."):
+                    profile_id = save_profile(client, user_id, updated)
+                    saved_profile = get_profile(client, user_id, profile_id)
+                if saved_profile:
+                    st.session_state.profile_id = profile_id
+                    st.session_state.profile = profile_to_resume(saved_profile)
+                else:
+                    st.session_state.profile_id = profile_id
+                    st.session_state.profile = updated
+                st.session_state.resume_content = {}
+                st.session_state.resume_revision += 1
+                st.success("Profile saved to your account.")
+            except SupabaseOperationError as exc:
+                st.error(str(exc))
 
-    if st.session_state.profile:
+    if allow_resume_generation and st.session_state.profile_id:
         st.divider()
         st.subheader("AI resume content")
         st.caption("Gemini can refine your content using only the facts you supplied.")
@@ -254,6 +475,47 @@ def _build_resume_profile_page() -> None:
             st.rerun()
         if st.session_state.show_resume_preview:
             _resume_preview_page()
+
+
+def _build_resume_profile_page() -> None:
+    st.title("Resume Builder")
+    st.caption("Select a saved profile or manage profile details before generating.")
+    client = st.session_state.supabase_client
+    user_id = st.session_state.auth_session["user_id"]
+    _choose_profile(client, user_id, "resume_profile_selector")
+    if not st.session_state.profile_id:
+        st.info("Select a saved profile to build a resume, or create one in Profile Management.")
+        st.page_link(PAGE_TARGETS["Profile Management"], label="Manage profiles", icon=":material/person_add:")
+        return
+    _render_profile_editor(client, user_id, allow_resume_generation=True)
+
+
+def _profile_management_page() -> None:
+    st.title("Profile Management")
+    st.caption("Save multiple profiles and manage their education, experience, skills, projects, and certifications.")
+    client = st.session_state.supabase_client
+    user_id = st.session_state.auth_session["user_id"]
+    profiles = _choose_profile(client, user_id, "profile_management_selector")
+    st.button("Create new profile", icon=":material/person_add:", on_click=_start_new_profile)
+
+    if st.session_state.profile_id:
+        profile_id = st.session_state.profile_id
+        confirm = st.checkbox("Confirm deleting this profile and its associated records", key=f"confirm_profile_delete_{profile_id}")
+        if st.button("Delete profile", disabled=not confirm, type="secondary"):
+            try:
+                delete_profile(client, user_id, profile_id)
+                st.session_state.profile_id = None
+                st.session_state.profile = _blank_profile()
+                st.session_state.profile_revision += 1
+                st.session_state.resume_content = {}
+                st.session_state.show_resume_preview = False
+                st.success("Profile deleted.")
+                st.rerun()
+            except SupabaseOperationError as exc:
+                st.error(str(exc))
+                st.query_params.clear()
+    if st.session_state.profile or not profiles or st.session_state.profile_id is None:
+        _render_profile_editor(client, user_id, allow_resume_generation=False)
 
 
 def _current_resume() -> dict[str, Any]:
@@ -287,27 +549,14 @@ def _current_resume() -> dict[str, Any]:
     return resume
 
 
-def _save_document(name: str, label: str, data: bytes, mime: str) -> None:
-    documents = st.session_state.documents
-    if not any(item["name"] == name for item in documents):
-        documents.append(
-            {
-                "name": name,
-                "label": label,
-                "data": data,
-                "mime": mime,
-                "created_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
-            }
-        )
-    st.session_state.last_saved_document = name
-
-
 def _export_controls(content_type: str, resume: dict[str, Any] | None = None, letter: str = "") -> None:
     if content_type == "resume":
-        if not resume:
+        profile_id = st.session_state.profile_id
+        if not resume or not profile_id:
             return
         safe_name = re.sub(r"[^A-Za-z0-9_-]+", "_", resume.get("full_name", "resume")).strip("_") or "resume"
         template = st.session_state.selected_template
+        title_prefix = f"{safe_name} resume"
         exports = [
             (
                 f"{safe_name}_resume.pdf",
@@ -322,9 +571,19 @@ def _export_controls(content_type: str, resume: dict[str, Any] | None = None, le
                 "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             ),
         ]
+        document_type = "resume"
+        generation_source = {
+            "profile_id": profile_id,
+            "resume": resume,
+            "template": template,
+        }
     else:
-        name = sanitize_text(st.session_state.get("cover_letter_details", {}).get("applicant_name", "cover_letter"))
+        details = st.session_state.get("cover_letter_details", {})
+        profile_id = st.session_state.profile_id
+        name = sanitize_text(details.get("applicant_name", "cover_letter"))
         safe_name = re.sub(r"[^A-Za-z0-9_-]+", "_", name).strip("_") or "cover_letter"
+        company = sanitize_text(details.get("company_name", ""), 120)
+        title_prefix = f"Cover letter - {company}" if company else "Cover letter"
         exports = [
             (
                 f"{safe_name}_cover_letter.pdf",
@@ -339,18 +598,56 @@ def _export_controls(content_type: str, resume: dict[str, Any] | None = None, le
                 "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             ),
         ]
-    columns = st.columns(2)
-    for index, (filename, label, data, mime) in enumerate(exports):
-        columns[index].download_button(
-            label,
-            data=data,
-            file_name=filename,
-            mime=mime,
-            key=f"download_{filename}",
-            on_click=_save_document,
-            args=(filename, label, data, mime),
-            width="stretch",
-        )
+        document_type = "cover_letter"
+        generation_source = {
+            "profile_id": profile_id,
+            "details": details,
+            "letter": letter,
+        }
+    source_fingerprint = hashlib.sha256(
+        json.dumps(generation_source, sort_keys=True, ensure_ascii=True).encode("utf-8")
+    ).hexdigest()
+    fingerprint_key = f"{document_type}_generation_fingerprint"
+    generation_key = f"{document_type}_generation_id"
+    if st.session_state.get(fingerprint_key) != source_fingerprint:
+        st.session_state[fingerprint_key] = source_fingerprint
+        st.session_state[generation_key] = str(uuid.uuid4())
+    if not profile_id:
+        st.info("Save or select a profile before saving documents.")
+    for filename, label, data, mime in exports:
+        with st.container(border=True):
+            st.markdown(f"**{label}**")
+            columns = st.columns(2)
+            columns[0].download_button(
+                label,
+                data=data,
+                file_name=filename,
+                mime=mime,
+                key=f"download_{document_type}_{filename}",
+                width="stretch",
+            )
+            if profile_id and columns[1].button(
+                "Save to My Documents",
+                key=f"save_{document_type}_{filename}",
+                width="stretch",
+            ):
+                user_id = st.session_state.auth_session["user_id"]
+                try:
+                    saved = save_document(
+                        st.session_state.supabase_client,
+                        user_id,
+                        profile_id=profile_id,
+                        document_type=document_type,
+                        title=f"{title_prefix} ({filename.rsplit('.', 1)[-1].upper()})",
+                        file_name=filename,
+                        mime_type=mime,
+                        template_name=st.session_state.selected_template if document_type == "resume" else "",
+                        generation_id=st.session_state[generation_key],
+                        content=data,
+                    )
+                    st.success(f"Saved {saved['file_name']} to My Documents.")
+                except (SupabaseOperationError, ValueError) as exc:
+                    st.error(str(exc))
 
 
 def _resume_preview_page() -> None:
@@ -475,19 +772,29 @@ def _resume_preview_page() -> None:
 
 def _cover_letter_page() -> None:
     st.title("Cover Letter Generator")
+    client = st.session_state.supabase_client
+    user_id = st.session_state.auth_session["user_id"]
+    profiles = _choose_profile(client, user_id, "letter_profile_selector")
+    if not profiles:
+        st.info("Create and save a profile before generating a cover letter.")
+        st.page_link(PAGE_TARGETS["Profile Management"], label="Manage profiles", icon=":material/person:")
+        return
     profile = st.session_state.profile
+    if not st.session_state.profile_id:
+        st.info("Select a saved profile to continue.")
+        return
     with st.form("cover_letter_form"):
         left, right = st.columns(2)
-        applicant = left.text_input("Applicant name", value=profile.get("full_name", ""))
-        email = right.text_input("Applicant email", value=profile.get("email", ""))
-        company = left.text_input("Company name")
-        position = right.text_input("Job position")
+        applicant = left.text_input("Applicant name", value=profile.get("full_name", ""), max_chars=120)
+        email = right.text_input("Applicant email", value=profile.get("email", ""), max_chars=320)
+        company = left.text_input("Company name", max_chars=160)
+        position = right.text_input("Job position", max_chars=160)
         description = st.text_area("Job description", height=150, max_chars=20_000)
         experience = st.text_area(
             "Relevant experience", value="\n".join(
                 item.get("responsibilities", "") for item in profile.get("experiences", [])
                 if item.get("responsibilities")
-            ), height=100,
+            ), height=100, max_chars=5000,
         )
         skills = st.text_area(
             "Relevant skills",
@@ -497,6 +804,7 @@ def _cover_letter_page() -> None:
                 for item in profile.get(field, [])
             ),
             height=80,
+            max_chars=3000,
         )
         submitted = st.form_submit_button("Generate cover letter", type="primary")
     if submitted:
@@ -539,6 +847,16 @@ def _cover_letter_page() -> None:
 
 def _skill_suggestions_page() -> None:
     st.title("AI Skill Suggestions")
+    profiles = _choose_profile(
+        st.session_state.supabase_client,
+        st.session_state.auth_session["user_id"],
+        "skills_profile_selector",
+    )
+    if not profiles or not st.session_state.profile_id:
+        st.info("Select or create a saved profile to analyze skills against a job description.")
+        if not profiles:
+            st.page_link(PAGE_TARGETS["Profile Management"], label="Manage profiles", icon=":material/person:")
+        return
     profile = st.session_state.profile
     user_skills = [
         skill
@@ -592,52 +910,242 @@ def _skill_suggestions_page() -> None:
         st.info("Suggested skills are recommendations only; they are not added to your resume.")
 
 
+def _render_document_preview(
+    client: Any,
+    user_id: str,
+    document: dict[str, Any],
+) -> None:
+    preview_id = st.session_state.get("preview_document_id")
+    if preview_id != document["id"]:
+        return
+    st.subheader(f"Preview: {document['title']}")
+    try:
+        content = download_document(client, user_id, document)
+        if document["mime_type"] == "application/pdf":
+            st.pdf(content, height=700, alt=f"Preview of {document['title']}")
+        else:
+            from docx import Document
+            from io import BytesIO
+
+            word_document = Document(BytesIO(content))
+            paragraphs = [paragraph.text for paragraph in word_document.paragraphs if paragraph.text.strip()]
+            st.text("\n\n".join(paragraphs) or "This Word document contains no text paragraphs.")
+    except SupabaseOperationError as exc:
+        st.error(str(exc))
+
+
+def _render_document_rows(
+    client: Any,
+    user_id: str,
+    documents: list[dict[str, Any]],
+) -> None:
+    for document in documents:
+        with st.container(border=True):
+            st.markdown(f"**{sanitize_text(document.get('title', 'Document'), 200)}**")
+            template = document.get("template_name") or "Not applicable"
+            created_at = document.get("created_at", "")
+            try:
+                created_at = datetime.fromisoformat(created_at.replace("Z", "+00:00")).strftime("%b %d, %Y")
+            except (AttributeError, ValueError):
+                created_at = sanitize_text(created_at, 40) or "Date unavailable"
+            st.caption(
+                f"{document.get('document_type', '').replace('_', ' ').title()} · "
+                f"{created_at} · Template: {template}"
+            )
+            view_col, download_col, delete_col = st.columns(3)
+            if view_col.button("View", key=f"view_document_{document['id']}"):
+                st.session_state.preview_document_id = document["id"]
+                st.rerun()
+            if download_col.button("Prepare download", key=f"prepare_document_{document['id']}"):
+                try:
+                    st.session_state[f"download_data_{document['id']}"] = download_document(
+                        client, user_id, document
+                    )
+                except SupabaseOperationError as exc:
+                    st.error(str(exc))
+            prepared = st.session_state.get(f"download_data_{document['id']}")
+            if prepared:
+                download_col.download_button(
+                    "Download file",
+                    data=prepared,
+                    file_name=document["file_name"],
+                    mime=document["mime_type"],
+                    key=f"download_saved_document_{document['id']}",
+                    width="stretch",
+                )
+            if delete_col.button("Delete", key=f"queue_delete_document_{document['id']}"):
+                st.session_state.pending_delete_document = document
+                st.rerun()
+            if st.session_state.get("preview_document_id") == document["id"]:
+                _render_document_preview(client, user_id, document)
+
+    pending = st.session_state.get("pending_delete_document")
+    if pending and any(doc["id"] == pending["id"] for doc in documents):
+        st.warning(f"Delete **{pending['title']}** permanently?")
+        confirm_col, cancel_col = st.columns(2)
+        if confirm_col.button("Confirm delete", key=f"confirm_delete_document_{pending['id']}", type="primary"):
+            try:
+                delete_document(client, user_id, pending)
+                st.session_state.pending_delete_document = None
+                st.session_state.preview_document_id = None
+                st.session_state.pop(f"download_data_{pending['id']}", None)
+                st.success("Document deleted.")
+                st.rerun()
+            except SupabaseOperationError as exc:
+                st.error(str(exc))
+        if cancel_col.button("Cancel", key=f"cancel_delete_document_{pending['id']}"):
+            st.session_state.pending_delete_document = None
+            st.rerun()
+
+
 def _documents_page() -> None:
     st.title("My Documents")
-    documents = st.session_state.documents
-    st.caption("Generated files are kept in this session only and are not uploaded or persisted.")
+    client = st.session_state.supabase_client
+    user_id = st.session_state.auth_session["user_id"]
+    search_col, filter_col = st.columns([2, 1])
+    search = search_col.text_input("Search documents", type="search", key="document_search")
+    document_type = filter_col.selectbox(
+        "Document type",
+        ["all", "resume", "cover_letter"],
+        format_func=lambda value: {
+            "all": "All types",
+            "resume": "Resumes",
+            "cover_letter": "Cover letters",
+        }[value],
+        key="document_type_filter",
+    )
+    documents = list_documents(
+        client,
+        user_id,
+        search=search,
+        document_type=document_type,
+    )
     if not documents:
-        st.info("Your prepared downloads will appear here after you download a document.")
+        st.info("No saved documents match your search.")
         return
-    for document in reversed(documents):
-        with st.container(border=True):
-            title_col, date_col, download_col = st.columns([3, 2, 2])
-            title_col.markdown(f"**{document['name']}**")
-            date_col.caption(f"Prepared {document['created_at']}")
-            download_col.download_button(
-                "Download again",
-                data=document["data"],
-                file_name=document["name"],
-                mime=document["mime"],
-                key=f"document_{document['name']}",
-                width="stretch",
-            )
+    _render_document_rows(client, user_id, documents)
 
 
 def _dashboard_page() -> None:
     st.title("Your career workspace")
-    st.text(
-        f"Welcome{', ' + sanitize_text(st.session_state.profile.get('full_name')) if st.session_state.profile.get('full_name') else ''}. "
-        "Build a polished, truthful application package for your next opportunity."
-    )
-    profile = st.session_state.profile
-    docs = st.session_state.documents
-    col1, col2, col3 = st.columns(3)
-    col1.metric("Profile", "Ready" if profile else "Not started")
-    col2.metric("Resume sections", sum(bool(profile.get(field)) for field in (
-        "professional_summary", "education", "experiences", "projects", "certifications"
-    )) if profile else 0)
-    col3.metric("Prepared documents", len(docs))
+    st.caption("Create profiles, build application documents, and manage saved work.")
+    client = st.session_state.supabase_client
+    user_id = st.session_state.auth_session["user_id"]
+    statistics = dashboard_statistics(client)
+    with st.container(horizontal=True):
+        st.metric("Saved profiles", statistics["profiles"], border=True)
+        st.metric("Generated resumes", statistics["resumes"], border=True)
+        st.metric("Cover letters", statistics["cover_letters"], border=True)
+        st.metric("Saved documents", statistics["documents"], border=True)
+
     st.subheader("Start here")
-    actions = st.columns(3)
-    actions[0].markdown("**01 · Build your profile**  \nAdd education, experience, projects, and skills.")
-    actions[1].markdown("**02 · Refine with AI**  \nGenerate grounded resume and cover-letter content.")
-    actions[2].markdown("**03 · Review & export**  \nChoose a template, edit, and download PDF or Word.")
-    if not is_gemini_configured():
-        st.info(
-            "Gemini features need GEMINI_API_KEY in your local .env file or Streamlit "
-            "Community Cloud secrets. Profile editing and document export remain available without one."
-        )
+    actions = st.columns(4)
+    actions[0].page_link(PAGE_TARGETS["Resume Builder"], label="Create new resume", icon=":material/add:")
+    actions[1].page_link(PAGE_TARGETS["Cover Letter Generator"], label="Create cover letter", icon=":material/mail:")
+    actions[2].page_link(PAGE_TARGETS["Profile Management"], label="Manage profile", icon=":material/person:")
+    actions[3].page_link(PAGE_TARGETS["My Documents"], label="View my documents", icon=":material/folder_open:")
+
+    st.subheader("Recent documents")
+    recent = list_documents(client, user_id, limit=5)
+    if not recent:
+        st.info("Saved resumes and cover letters will appear here.")
+    else:
+        _render_document_rows(client, user_id, recent)
+
+
+def _redirect_url() -> str:
+    configured = setting("SUPABASE_AUTH_REDIRECT_URL")
+    if configured:
+        return configured
+    current_url = getattr(st.context, "url", "") or ""
+    parsed = urlsplit(current_url)
+    if parsed.scheme and parsed.netloc:
+        return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, "", ""))
+    return "http://localhost:8501"
+
+
+def _auth_page(client: Any) -> None:
+    st.title("AI Resume Studio")
+    st.caption("Sign in to save and manage your profiles and documents.")
+    query_type = st.query_params.get("type")
+    token_hash = st.query_params.get("token_hash")
+    if query_type == "recovery" and token_hash:
+        try:
+            st.session_state.auth_session = verify_password_reset(client, token_hash)
+            st.session_state.password_recovery_pending = True
+            st.query_params.clear()
+            st.rerun()
+        except SupabaseOperationError as exc:
+            st.error(str(exc))
+            st.query_params.clear()
+
+    if st.session_state.password_recovery_pending:
+        st.subheader("Choose a new password")
+        with st.form("password_update_form"):
+            password = st.text_input("New password", type="password", max_chars=1024)
+            confirmation = st.text_input("Confirm new password", type="password", max_chars=1024)
+            submitted = st.form_submit_button("Update password", type="primary")
+        if submitted:
+            if len(password) < 10:
+                st.error("Use a password with at least 10 characters.")
+            elif password != confirmation:
+                st.error("The passwords do not match.")
+            else:
+                try:
+                    update_password(client, password)
+                    st.session_state.password_recovery_pending = False
+                    st.success("Password updated. You are signed in.")
+                    st.rerun()
+                except (SupabaseOperationError, ValueError) as exc:
+                    st.error(str(exc))
+        return
+
+    mode = st.segmented_control(
+        "Account action",
+        ["Sign in", "Create account", "Reset password"],
+        default="Sign in",
+        key="auth_mode",
+    )
+    if mode == "Sign in":
+        with st.form("login_form"):
+            email = st.text_input("Email address", max_chars=320)
+            password = st.text_input("Password", type="password", max_chars=1024)
+            submitted = st.form_submit_button("Sign in", type="primary")
+        if submitted:
+            try:
+                st.session_state.auth_session = login(client, email, password)
+                st.rerun()
+            except (SupabaseOperationError, ValueError) as exc:
+                st.error(str(exc))
+    elif mode == "Create account":
+        with st.form("register_form"):
+            email = st.text_input("Email address", max_chars=320)
+            password = st.text_input("Password", type="password", max_chars=1024)
+            confirmation = st.text_input("Confirm password", type="password", max_chars=1024)
+            submitted = st.form_submit_button("Create account", type="primary")
+        if submitted:
+            if password != confirmation:
+                st.error("The passwords do not match.")
+            else:
+                try:
+                    session = register(client, email, password)
+                    if session:
+                        st.session_state.auth_session = session
+                        st.rerun()
+                    else:
+                        st.success("Account created. Check your email to confirm it, then sign in.")
+                except (SupabaseOperationError, ValueError) as exc:
+                    st.error(str(exc))
+    else:
+        with st.form("password_reset_form"):
+            email = st.text_input("Account email address", max_chars=320)
+            submitted = st.form_submit_button("Send password reset link", type="primary")
+        if submitted:
+            try:
+                request_password_reset(client, email, _redirect_url())
+                st.success("If the account exists, a password reset email has been sent.")
+            except (SupabaseOperationError, ValueError) as exc:
+                st.error(str(exc))
 
 
 def main() -> None:
@@ -648,49 +1156,91 @@ def main() -> None:
         initial_sidebar_state="expanded",
     )
     _initialize_state()
+    try:
+        client = create_supabase_client()
+    except SupabaseConfigurationError as exc:
+        st.title("AI Resume Studio")
+        st.error(str(exc))
+        st.info("Profile management and saved documents require Supabase configuration.")
+        return
+
+    if st.session_state.auth_session:
+        try:
+            client, refreshed_session = authenticated_client(st.session_state.auth_session)
+            st.session_state.auth_session = refreshed_session
+            st.session_state.supabase_client = client
+        except (SupabaseOperationError, SupabaseConfigurationError) as exc:
+            _clear_authenticated_state()
+            st.warning(str(exc))
+            _auth_page(client)
+            return
+        if st.session_state.password_recovery_pending:
+            _auth_page(client)
+            return
+    else:
+        _auth_page(client)
+        return
+
     with st.sidebar:
         st.markdown(":material/auto_awesome:")
         st.markdown("## AI Resume Studio")
         st.caption("Your career, clearly presented.")
         st.divider()
-        st.caption("AI generation uses Gemini. Your data remains in session memory.")
-        if st.session_state.last_saved_document:
-            st.success(f"Saved {st.session_state.last_saved_document}")
-            st.session_state.last_saved_document = ""
+        st.caption(f"Signed in as {sanitize_text(st.session_state.auth_session.get('email'), 320)}")
+        if st.button("Log out", icon=":material/logout:", width="stretch"):
+            try:
+                logout(client)
+            except SupabaseOperationError as exc:
+                st.error(str(exc))
+            _clear_authenticated_state()
+            st.rerun()
 
-    navigation = st.navigation(
-        [
-            st.Page(
-                _dashboard_page,
-                title="Dashboard",
-                icon=":material/dashboard:",
-                default=True,
-            ),
-            st.Page(
-                _build_resume_profile_page,
-                title="Resume Builder",
-                icon=":material/description:",
-            ),
-            st.Page(
-                _cover_letter_page,
-                title="Cover letter generator",
-                icon=":material/mail:",
-            ),
-            st.Page(
-                _skill_suggestions_page,
-                title="AI skill suggestions",
-                icon=":material/auto_awesome:",
-            ),
-            st.Page(
-                _documents_page,
-                title="My documents",
-                icon=":material/folder_open:",
-            ),
-        ],
-        position="sidebar",
-    )
-    navigation.run()
+    page_specs = {
+        "Dashboard": st.Page(
+            _dashboard_page,
+            title="Dashboard",
+            icon=":material/dashboard:",
+            help="View saved-profile and document totals, recent work, and shortcuts to your main workflows.",
+            default=True,
+        ),
+        "Resume Builder": st.Page(
+            _build_resume_profile_page,
+            title="Resume Builder",
+            icon=":material/description:",
+            help="Select a saved profile, edit its details, generate grounded resume content, and export it.",
+        ),
+        "Profile Management": st.Page(
+            _profile_management_page,
+            title="Profile Management",
+            icon=":material/person:",
+            help="Create, edit, select, and delete saved profiles and their education, experience, skills, projects, and certifications.",
+        ),
+        "Cover Letter Generator": st.Page(
+            _cover_letter_page,
+            title="Cover letter generator",
+            icon=":material/mail:",
+            help="Choose a saved profile, generate a personalized cover letter, edit it, and save or download it.",
+        ),
+        "AI Skill Suggestions": st.Page(
+            _skill_suggestions_page,
+            title="AI skill suggestions",
+            icon=":material/auto_awesome:",
+            help="Compare a selected profile's actual skills with a job description and review separate recommendations.",
+        ),
+        "My Documents": st.Page(
+            _documents_page,
+            title="My documents",
+            icon=":material/folder_open:",
+            help="Search, filter, preview, download, and delete your saved resume and cover-letter files.",
+        ),
+    }
+    PAGE_TARGETS.clear()
+    PAGE_TARGETS.update(page_specs)
+    navigation = st.navigation(list(page_specs.values()), position="sidebar")
+    try:
+        navigation.run()
+    except SupabaseOperationError as exc:
+        st.error(str(exc))
 
 
-if __name__ == "__main__":
-    main()
+main()

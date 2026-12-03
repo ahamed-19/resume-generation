@@ -4,6 +4,7 @@
 
 - Python 3.12
 - Streamlit 1.68 or later
+- A Supabase project URL and anon/publishable key for authentication and persistence
 - A Google Gemini API key for AI features
 
 ## Windows PowerShell
@@ -18,7 +19,9 @@ python -m pip install -r requirements.txt
 if (-not (Test-Path .env)) { Copy-Item .env.example .env } else { Write-Host ".env already exists; leaving it unchanged." }
 ```
 
-For local development, edit `.env` and set `GEMINI_API_KEY` to your own key. Do not commit `.env`. For Streamlit Community Cloud, add `GEMINI_API_KEY` under the deployed app's **Settings → Secrets**. Optionally set `GEMINI_MODEL` in the environment or secrets; it defaults to `gemini-2.5-flash`.
+For local development, set `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and `GEMINI_API_KEY` in `.env`. Never use the Supabase service-role key. Do not commit `.env`. For Streamlit Community Cloud, add these values under the deployed app's **Settings → Secrets**; the same secrets/configuration may contain `GEMINI_MODEL`, which defaults to `gemini-2.5-flash`.
+
+Apply [`../supabase/schema.sql`](../supabase/schema.sql) in the Supabase SQL Editor and complete the Auth redirect and email-template setup in [the Supabase setup guide](supabase_setup.md) before signing in.
 
 Run the app:
 
@@ -32,4 +35,4 @@ Run tests:
 python -m unittest discover -s tests -v
 ```
 
-Without a key, profile editing and document export remain available; AI actions display a configuration message instead of returning pretend content.
+Without a Gemini key, AI actions display a configuration message instead of returning pretend content. Supabase must be configured for authentication, profile persistence, and saved documents.

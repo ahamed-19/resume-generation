@@ -2,26 +2,38 @@
 
 ## Workflow
 
-1. The user enters contact details, professional information, actual skills, and any number of education, experience, project, and certification records in **Resume Builder**.
-2. The app validates required name/email fields and optional web URLs, normalizes plain text, and keeps the accepted profile in Streamlit session state.
-3. Optional Gemini actions send only the relevant profile/job text to the separate AI service. Prompt templates explicitly mark user text as untrusted, require factual grounding, and request JSON.
-4. The user reviews and edits generated summary, experience, and project copy in **Resume Preview**; selecting another template changes rendering only.
-5. **Cover Letter Generator** validates applicant and role details before generating a personalized, editable letter.
-6. **AI Skill Suggestions** compares requirements with the user's saved skills. Matched and missing requirements are kept apart from transferable and recommended skills. The percentage is calculated by the app and identified as an estimate.
-7. PDF and DOCX exports are assembled in memory. Prepared downloads are held in session state for **My Documents** and are discarded when the session ends.
+1. The user registers or signs in through Supabase Auth. The app keeps the short-lived access/refresh tokens in Streamlit session state and creates a separate Supabase client for that user.
+2. The user creates or selects a profile. `modules/profile_manager.py` saves the profile and all related education, work/internship, project, skill, and certification records in one database RPC transaction.
+3. Resume Builder and Cover Letter Generator load only profiles belonging to the authenticated user. Form validation and text sanitization run before persistence or AI calls.
+4. Gemini receives only the data needed for an explicitly requested generation action. Prompt templates frame all user/job text as untrusted and require grounded responses. Generated content remains editable.
+5. Resume Preview renders one of the three templates. PDF and DOCX files are generated in memory; the user may download them directly or save them to the private Supabase Storage bucket.
+6. Saved documents have user-owned PostgreSQL metadata. Dashboard counts group PDF/DOCX variants from the same content/template into one generation while counting each saved file as a document.
+7. My Documents retrieves only the signed-in user's records and allows search, type filtering, preview, download, and deletion. Logging out clears user data and cached document bytes from session state.
 
 ## Components
 
-- `app.py`: navigation, UI forms, session state, error messages, preview, and downloads.
+- `app.py`: navigation, auth gate, UI forms, profile state, previews, and user feedback.
+- `modules/auth.py`: registration, sign-in, password reset, recovery verification, password update, and sign-out calls.
+- `modules/database.py`: secrets/environment configuration, per-session Supabase clients, token restoration, and safe provider errors.
+- `modules/profile_manager.py`: RLS-scoped profile operations, atomic profile-bundle persistence, and conversion to the existing resume data contract.
+- `modules/document_manager.py`: RLS-scoped document metadata, private Storage operations, and database-derived dashboard metrics.
 - `modules/ai_generator.py`: Gemini client configuration, timeout, JSON response parsing, and user-safe API errors.
 - `modules/prompt_builder.py`: reusable instructions and JSON-serialized untrusted input.
 - `modules/resume_generator.py`, `cover_letter.py`, `skill_analyzer.py`: feature-level services and output checks.
 - `resume_templates/`: shared escaped HTML preview renderer plus Modern, Professional, and Minimalist style definitions.
 - `app_utils/validation.py`: input constraints and plain-text cleanup.
 - `app_utils/pdf_export.py`, `docx_export.py`: in-memory PDF and Word output.
-- `assets/style.css`: scoped styling for the HTML resume preview.
-- `.streamlit/config.toml`: Streamlit's native light theme and visual tokens.
+- `supabase/schema.sql`: PostgreSQL tables, grants, RLS policies, atomic profile-save RPC, and private Storage bucket policies.
 
-## Privacy and trust boundaries
+## Security boundaries
 
-The app does not persist applicant data to a database. Gemini receives only content needed for the action the user invokes, through the configured Google API. Job descriptions, profile fields, and model-generated strings are treated as untrusted text; preview markup is escaped and generated documents contain text rather than executable content. API keys are loaded from the environment and never displayed.
+- The application uses only `SUPABASE_ANON_KEY` (or its publishable-key equivalent), never a service-role key. Authenticated calls carry the signed-in user's JWT.
+- Every user-owned table has RLS enabled, and application queries also filter by `user_id`. Child records use a composite foreign key to prevent attaching another user's profile.
+- Each Streamlit session gets a new Supabase client to avoid sharing SDK auth state between users. Auth tokens and document bytes remain in that session and are cleared on logout.
+- Documents are stored under `<user_id>/<document_id>/<file_name>` in a private bucket. Storage policies restrict access to the matching user folder.
+- Passwords are submitted only to Supabase Auth; the application does not store them. Provider errors are replaced with safe messages rather than logging user input or secrets.
+- Gemini keys are loaded from `.env`/environment or Streamlit secrets, never rendered or logged. User text and AI output are not executed.
+
+## Operational limits
+
+Live persistence, email confirmation, password recovery, and cross-user isolation need a configured Supabase project and separate user accounts. Offline tests mock SDK responses and validate the application-side ownership filters; they do not prove the deployed project's configuration.
