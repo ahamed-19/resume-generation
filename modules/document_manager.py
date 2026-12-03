@@ -5,7 +5,11 @@ from typing import Any
 
 from supabase import Client
 
-from modules.database import SupabaseOperationError, require_success
+from modules.database import (
+    SupabaseOperationError,
+    _log_provider_failure,
+    require_success,
+)
 from app_utils.validation import sanitize_text
 
 
@@ -13,6 +17,10 @@ DOCUMENT_BUCKET = "resume-documents"
 DOCUMENT_MIME_TYPES = {
     "application/pdf",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+}
+DOCUMENT_TABLES = {
+    "resume": "resumes",
+    "cover_letter": "cover_letters",
 }
 
 
@@ -24,20 +32,33 @@ def list_documents(
     document_type: str = "all",
     limit: int | None = None,
 ) -> list[dict[str, Any]]:
-    query = (
-        client.table("documents")
-        .select("*")
-        .eq("user_id", user_id)
-        .order("created_at", desc=True)
+    selected_types = (
+        [document_type]
+        if document_type in DOCUMENT_TABLES
+        else list(DOCUMENT_TABLES)
     )
-    if search.strip():
-        query = query.ilike("title", f"%{search.strip()}%")
-    if document_type in {"resume", "cover_letter"}:
-        query = query.eq("document_type", document_type)
-    if limit:
-        query = query.limit(limit)
-    response = require_success("load documents", query.execute)
-    return response.data or []
+    documents = []
+    for selected_type in selected_types:
+        query = (
+            client.table(DOCUMENT_TABLES[selected_type])
+            .select("*")
+            .eq("user_id", user_id)
+            .order("created_at", desc=True)
+        )
+        if search.strip():
+            query = query.ilike("title", f"%{search.strip()}%")
+        if limit:
+            query = query.limit(limit)
+        response = require_success(
+            f"load {selected_type.replace('_', ' ')} documents",
+            query.execute,
+        )
+        documents.extend(
+            {**record, "document_type": selected_type}
+            for record in response.data or []
+        )
+    documents.sort(key=lambda item: item.get("created_at", ""), reverse=True)
+    return documents[:limit] if limit else documents
 
 
 def save_document(
@@ -91,7 +112,6 @@ def save_document(
         "user_id": user_id,
         "profile_id": profile_id,
         "generation_id": generation_id,
-        "document_type": document_type,
         "title": title,
         "file_name": file_name,
         "mime_type": mime_type,
@@ -99,11 +119,13 @@ def save_document(
         "storage_path": storage_path,
     }
     try:
-        response = client.table("documents").insert(record).execute()
+        response = client.table(DOCUMENT_TABLES[document_type]).insert(record).execute()
     except Exception as exc:
+        _log_provider_failure(f"save {document_type} metadata", exc)
         try:
             bucket.remove([storage_path])
         except Exception as cleanup_error:
+            _log_provider_failure("clean up failed document upload", cleanup_error)
             raise SupabaseOperationError(
                 "The document record failed to save and its uploaded file could not be cleaned up."
             ) from cleanup_error
@@ -112,6 +134,7 @@ def save_document(
         try:
             bucket.remove([storage_path])
         except Exception as cleanup_error:
+            _log_provider_failure("clean up unconfirmed document upload", cleanup_error)
             raise SupabaseOperationError(
                 "Supabase did not confirm the document save and its uploaded file could not be cleaned up."
             ) from cleanup_error
@@ -151,7 +174,7 @@ def delete_document(client: Client, user_id: str, document: dict[str, Any]) -> N
     )
     require_success(
         "delete document record",
-        lambda: client.table("documents")
+        lambda: client.table(DOCUMENT_TABLES[document["document_type"]])
         .delete()
         .eq("id", document["id"])
         .eq("user_id", user_id)
@@ -159,18 +182,20 @@ def delete_document(client: Client, user_id: str, document: dict[str, Any]) -> N
     )
 
 
-def dashboard_statistics(client: Client) -> dict[str, int]:
-    response = require_success(
-        "load dashboard statistics",
-        lambda: client.rpc("dashboard_statistics").execute(),
-    )
-    rows = response.data or []
-    if not rows or not isinstance(rows[0], dict):
-        raise SupabaseOperationError("Supabase returned invalid dashboard statistics.")
-    try:
-        statistics = {key: int(rows[0][key]) for key in ("profiles", "resumes", "cover_letters", "documents")}
-    except (KeyError, TypeError, ValueError) as exc:
-        raise SupabaseOperationError("Supabase returned invalid dashboard statistics.") from exc
-    if any(value < 0 for value in statistics.values()):
-        raise SupabaseOperationError("Supabase returned invalid dashboard statistics.")
-    return statistics
+def dashboard_statistics(client: Client, user_id: str) -> dict[str, int]:
+    counts = {}
+    for name, table in (
+        ("profiles", "profiles"),
+        ("resumes", "resumes"),
+        ("cover_letters", "cover_letters"),
+    ):
+        response = require_success(
+            f"count {name}",
+            lambda table=table: client.table(table)
+            .select("id", count="exact", head=True)
+            .eq("user_id", user_id)
+            .execute(),
+        )
+        counts[name] = int(response.count or 0)
+    counts["documents"] = counts["resumes"] + counts["cover_letters"]
+    return counts

@@ -5,8 +5,8 @@
 | `app.py` | Auth gate, navigation, profile and document workflows, validation feedback, previews, AI actions, and downloads. |
 | `modules/auth.py` | Supabase Auth registration with full-name metadata, signup confirmation/resend, verified-email sign-in, sign-out, and password reset/update helpers. |
 | `modules/database.py` | Supabase secret/environment resolution, user-scoped client restoration, and safe operation errors. |
-| `modules/profile_manager.py` | RLS-scoped profile CRUD, atomic profile bundle saves, and resume-data normalization. |
-| `modules/document_manager.py` | User-filtered document metadata and private Storage CRUD, plus dashboard statistics. |
+| `modules/profile_manager.py` | RLS-scoped Auth-UUID account profile creation/loading, JSONB profile saves, and resume-data normalization. |
+| `modules/document_manager.py` | User-filtered `resumes`/`cover_letters` metadata and private Storage CRUD, plus dashboard statistics. |
 | `modules/ai_generator.py` | Loads local `.env` values and Streamlit secrets, resolves `GEMINI_API_KEY` and optional `GEMINI_MODEL`, sets a request timeout, calls the official `google-genai` SDK, and parses JSON. |
 | `modules/prompt_builder.py` | Creates reusable, grounded instructions for resume, summary, project, experience, cover-letter, and job-skill requests. User values are JSON encoded and labeled untrusted. |
 | `modules/resume_generator.py` | Generates full resume copy or improves individual sections, then validates output types and entry counts. |
@@ -21,5 +21,5 @@
 | `app_utils/docx_export.py` | Formatted in-memory Word document generation. |
 | `assets/style.css` | Responsive visual refinement without a separate frontend stack. |
 | `.streamlit/config.toml` | Light professional color palette and Streamlit-native typography, spacing, and borders. |
-| `supabase/schema.sql` | User-owned PostgreSQL tables, RLS policies, profile-save RPC, grants, and private Storage policies. |
+| `supabase/schema.sql` | Additive setup for `profiles`, `resumes`, and `cover_letters`, owner RLS policies, grants, and private Storage policies. |
 | `tests/` | Unit tests for validation, prompt safety framing, Supabase service behavior, preview escaping, and document exports. |

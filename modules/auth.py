@@ -5,7 +5,12 @@ from urllib.parse import urlsplit
 
 from supabase import Client
 
-from modules.database import SupabaseOperationError, require_success, serialize_session
+from modules.database import (
+    SupabaseOperationError,
+    _log_provider_failure,
+    require_success,
+    serialize_session,
+)
 from app_utils.validation import sanitize_text, validate_email
 
 
@@ -28,6 +33,7 @@ def _auth_operation(operation: str, callback: Any) -> Any:
     try:
         return callback()
     except Exception as exc:
+        _log_provider_failure(operation, exc)
         message = str(exc).lower()
         if any(
             value in message

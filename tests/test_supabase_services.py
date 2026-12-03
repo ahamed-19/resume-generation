@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 import modules.database as database
 from modules.auth import (
     login,
+    logout,
     register,
     resend_confirmation,
     verify_email_confirmation,
@@ -13,10 +14,20 @@ from modules.auth import (
 from modules.document_manager import (
     dashboard_statistics,
     download_document,
+    list_documents,
     save_document,
 )
-from modules.profile_manager import list_profiles, profile_to_resume, save_profile
-from modules.database import SupabaseOperationError, authenticated_client
+from modules.profile_manager import (
+    ensure_user_profile,
+    list_profiles,
+    profile_to_resume,
+    save_profile,
+)
+from modules.database import (
+    SupabaseOperationError,
+    authenticated_client,
+    require_success,
+)
 
 
 class FakeQuery:
@@ -24,9 +35,11 @@ class FakeQuery:
         self.rows = rows
         self.filters = []
         self.head = False
+        self.count_requested = False
 
     def select(self, *_args, **kwargs):
         self.head = kwargs.get("head", False)
+        self.count_requested = kwargs.get("count") == "exact"
         return self
 
     def eq(self, field, value):
@@ -48,7 +61,10 @@ class FakeQuery:
             for row in self.rows
             if all(row.get(field) == value for field, value in self.filters)
         ]
-        return SimpleNamespace(data=None if self.head else rows, count=len(rows))
+        return SimpleNamespace(
+            data=None if self.head else rows,
+            count=len(rows) if self.count_requested else None,
+        )
 
 
 class FakeDatabaseClient:
@@ -60,18 +76,6 @@ class FakeDatabaseClient:
         query = FakeQuery(self.tables[name])
         self.queries.append((name, query))
         return query
-
-
-class FakeRPCClient:
-    def __init__(self, result):
-        self.result = result
-        self.calls = []
-
-    def rpc(self, name, params=None):
-        self.calls.append((name, params))
-        return SimpleNamespace(
-            execute=lambda: SimpleNamespace(data=[self.result])
-        )
 
 
 class SupabaseConfigurationTests(unittest.TestCase):
@@ -128,6 +132,7 @@ class SupabaseConfigurationTests(unittest.TestCase):
             id="user-1",
             email="person@example.com",
             email_confirmed_at="2026-01-01T00:00:00Z",
+            user_metadata={"full_name": "A Person"},
         )
         auth = SimpleNamespace(
             set_session=Mock(return_value=SimpleNamespace(session=auth_session)),
@@ -162,6 +167,19 @@ class SupabaseConfigurationTests(unittest.TestCase):
             authenticated_client(
                 {"access_token": "access", "refresh_token": "refresh"}
             )
+
+    def test_database_failure_logs_provider_code_but_not_submitted_values(self):
+        error = RuntimeError("request failed for person@example.com")
+        error.code = "PGRST202"
+        error.status = 404
+        with patch("modules.database.logger.error") as log_error:
+            with self.assertRaises(SupabaseOperationError):
+                require_success("load dashboard statistics", lambda: (_ for _ in ()).throw(error))
+
+        log_message = str(log_error.call_args)
+        self.assertIn("PGRST202", log_message)
+        self.assertIn("404", log_message)
+        self.assertNotIn("person@example.com", log_message)
 
 
 class SupabaseAuthTests(unittest.TestCase):
@@ -206,6 +224,7 @@ class SupabaseAuthTests(unittest.TestCase):
             id="user-1",
             email="person@example.com",
             email_confirmed_at="2026-01-01T00:00:00Z",
+            user_metadata={"full_name": "A Person"},
         )
         auth = SimpleNamespace(
             sign_in_with_password=Mock(
@@ -223,6 +242,7 @@ class SupabaseAuthTests(unittest.TestCase):
                 "expires_at": 123,
                 "user_id": "user-1",
                 "email": "person@example.com",
+                "full_name": "A Person",
             },
         )
 
@@ -334,8 +354,171 @@ class SupabaseAuthTests(unittest.TestCase):
                 "expired-confirmation-hash",
             )
 
+    def test_logout_clears_supabase_auth_session(self):
+        auth = SimpleNamespace(sign_out=Mock())
+        logout(SimpleNamespace(auth=auth))
+        auth.sign_out.assert_called_once_with()
+
 
 class SupabaseDataTests(unittest.TestCase):
+    def test_first_login_creates_profile_using_authenticated_user_uuid(self):
+        class ProfileTable:
+            def __init__(self):
+                self.rows = []
+                self.filters = []
+                self.inserted = []
+
+            def select(self, *_args):
+                return self
+
+            def eq(self, field, value):
+                self.filters.append((field, value))
+                return self
+
+            def maybe_single(self):
+                return self
+
+            def single(self):
+                return self
+
+            def limit(self, _limit):
+                return self
+
+            def upsert(self, row, **kwargs):
+                self.inserted.append((row, kwargs))
+                if not any(existing["id"] == row["id"] for existing in self.rows):
+                    self.rows.append(dict(row))
+                return self
+
+            def execute(self):
+                row = next(
+                    (
+                        item
+                        for item in self.rows
+                        if all(item.get(key) == value for key, value in self.filters)
+                    ),
+                    None,
+                )
+                self.filters = []
+                return SimpleNamespace(data=row)
+
+        table = ProfileTable()
+        client = SimpleNamespace(table=Mock(return_value=table))
+
+        profile = ensure_user_profile(
+            client,
+            "auth-user-uuid",
+            full_name="A Person",
+            email="person@example.com",
+        )
+
+        self.assertEqual(profile["id"], "auth-user-uuid")
+        self.assertEqual(profile["user_id"], "auth-user-uuid")
+        self.assertEqual(profile["full_name"], "A Person")
+        self.assertEqual(profile["email"], "person@example.com")
+        self.assertEqual(len(table.rows), 1)
+        self.assertEqual(table.inserted[0][1], {
+            "on_conflict": "id",
+            "ignore_duplicates": True,
+        })
+
+    def test_existing_account_profile_is_loaded_without_a_duplicate(self):
+        class ProfileTable:
+            def __init__(self):
+                self.rows = [{
+                    "id": "auth-user-uuid",
+                    "user_id": "auth-user-uuid",
+                    "full_name": "Saved Name",
+                    "email": "saved@example.com",
+                    "profile_data": {"location": "Saved location"},
+                }]
+                self.filters = []
+                self.upsert_calls = 0
+
+            def select(self, *_args):
+                return self
+
+            def eq(self, field, value):
+                self.filters.append((field, value))
+                return self
+
+            def maybe_single(self):
+                return self
+
+            def execute(self):
+                row = next(
+                    item
+                    for item in self.rows
+                    if all(item.get(key) == value for key, value in self.filters)
+                )
+                self.filters = []
+                return SimpleNamespace(data=row)
+
+            def upsert(self, *_args, **_kwargs):
+                self.upsert_calls += 1
+                return self
+
+        table = ProfileTable()
+        profile = ensure_user_profile(
+            SimpleNamespace(table=Mock(return_value=table)),
+            "auth-user-uuid",
+            full_name="Changed Auth Name",
+            email="changed@example.com",
+        )
+
+        self.assertEqual(profile["full_name"], "Saved Name")
+        self.assertEqual(profile["location"], "Saved location")
+        self.assertEqual(table.upsert_calls, 0)
+
+    def test_existing_owned_profile_with_legacy_id_prevents_duplicate_creation(self):
+        class ProfileTable:
+            def __init__(self):
+                self.rows = [{
+                    "id": "older-profile-id",
+                    "user_id": "auth-user-uuid",
+                    "full_name": "Saved Name",
+                    "email": "saved@example.com",
+                }]
+                self.filters = []
+                self.upsert_calls = 0
+
+            def select(self, *_args):
+                return self
+
+            def eq(self, field, value):
+                self.filters.append((field, value))
+                return self
+
+            def maybe_single(self):
+                return self
+
+            def limit(self, _limit):
+                return self
+
+            def upsert(self, *_args, **_kwargs):
+                self.upsert_calls += 1
+                return self
+
+            def execute(self):
+                rows = [
+                    item
+                    for item in self.rows
+                    if all(item.get(key) == value for key, value in self.filters)
+                ]
+                self.filters = []
+                return SimpleNamespace(data=rows)
+
+        table = ProfileTable()
+        profile = ensure_user_profile(
+            SimpleNamespace(table=Mock(return_value=table)),
+            "auth-user-uuid",
+            full_name="New Auth Name",
+            email="new@example.com",
+        )
+
+        self.assertEqual(profile["id"], "older-profile-id")
+        self.assertEqual(table.upsert_calls, 0)
+
     def test_profile_queries_are_scoped_to_the_current_user(self):
         client = FakeDatabaseClient(
             {
@@ -375,9 +558,12 @@ class SupabaseDataTests(unittest.TestCase):
         self.assertEqual(profile["experiences"], [{"company": "Example"}])
 
     def test_profile_save_does_not_trust_a_supplied_user_id(self):
-        rpc_execute = Mock(return_value=SimpleNamespace(data="profile-1"))
+        upsert_builder = SimpleNamespace(
+            execute=Mock(return_value=SimpleNamespace(data=[{"id": "profile-1"}]))
+        )
+        upsert = Mock(return_value=upsert_builder)
         client = SimpleNamespace(
-            rpc=Mock(return_value=SimpleNamespace(execute=rpc_execute))
+            table=Mock(return_value=SimpleNamespace(upsert=upsert))
         )
         profile = {
             "id": None,
@@ -387,27 +573,112 @@ class SupabaseDataTests(unittest.TestCase):
             "education": [],
         }
 
-        self.assertEqual(save_profile(client, "authenticated-user", profile), "profile-1")
+        profile_id = save_profile(client, "authenticated-user", profile)
+        payload = upsert.call_args.args[0]
+        self.assertEqual(profile_id, "profile-1")
+        self.assertEqual(payload["user_id"], "authenticated-user")
+        self.assertEqual(payload["profile_data"]["education"], [])
+        self.assertNotEqual(payload["user_id"], "attacker-controlled")
+
+    def test_dashboard_counts_only_records_owned_by_user_and_handles_empty_tables(self):
+        client = FakeDatabaseClient(
+            {
+                "profiles": [
+                    {"id": "p1", "user_id": "user-1"},
+                    {"id": "p2", "user_id": "user-2"},
+                ],
+                "resumes": [
+                    {"id": "r1", "user_id": "user-1"},
+                    {"id": "r2", "user_id": "user-2"},
+                ],
+                "cover_letters": [
+                    {"id": "c1", "user_id": "user-1"},
+                    {"id": "c2", "user_id": "user-2"},
+                ],
+            }
+        )
         self.assertEqual(
-            client.rpc.call_args.args,
-            ("save_profile_bundle", {"p_profile": {
-                "id": None,
-                "full_name": "A Person",
-                "email": "person@example.com",
-                "education": [],
-            }}),
+            dashboard_statistics(client, "user-1"),
+            {"profiles": 1, "resumes": 1, "cover_letters": 1, "documents": 2},
+        )
+        self.assertTrue(
+            all(
+                ("user_id", "user-1") in query.filters
+                for _, query in client.queries
+            )
         )
 
-    def test_dashboard_counts_unique_generations_and_user_documents(self):
-        client = FakeRPCClient(
-            {"profiles": 1, "resumes": 1, "cover_letters": 1, "documents": 3}
+    def test_dashboard_returns_zero_for_empty_tables(self):
+        client = FakeDatabaseClient(
+            {"profiles": [], "resumes": [], "cover_letters": []}
+        )
+        self.assertEqual(
+            dashboard_statistics(client, "new-user"),
+            {"profiles": 0, "resumes": 0, "cover_letters": 0, "documents": 0},
         )
 
-        self.assertEqual(
-            dashboard_statistics(client),
-            {"profiles": 1, "resumes": 1, "cover_letters": 1, "documents": 3},
+    def test_saved_documents_use_resumes_and_cover_letters_tables(self):
+        bucket = SimpleNamespace(upload=Mock(return_value={}), remove=Mock())
+        storage = SimpleNamespace(from_=Mock(return_value=bucket))
+        tables = []
+
+        class InsertQuery:
+            def __init__(self, table_name):
+                self.table_name = table_name
+
+            def insert(self, record):
+                tables.append((self.table_name, record))
+                return self
+
+            def execute(self):
+                return SimpleNamespace(data=[tables[-1][1]])
+
+        client = SimpleNamespace(
+            storage=storage,
+            table=Mock(side_effect=InsertQuery),
         )
-        self.assertEqual(client.calls, [("dashboard_statistics", None)])
+        for kind, filename, mime in (
+            ("resume", "resume.pdf", "application/pdf"),
+            (
+                "cover_letter",
+                "letter.docx",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            ),
+        ):
+            save_document(
+                client,
+                "user-1",
+                profile_id="user-1",
+                document_type=kind,
+                title="Saved file",
+                file_name=filename,
+                mime_type=mime,
+                template_name="Modern" if kind == "resume" else "",
+                content=b"document",
+            )
+        self.assertEqual(
+            [table for table, _ in tables],
+            ["resumes", "cover_letters"],
+        )
+
+    def test_recent_documents_merge_tables_and_apply_user_filters(self):
+        client = FakeDatabaseClient(
+            {
+                "resumes": [
+                    {"id": "r1", "user_id": "user-1", "created_at": "2026-01-03"},
+                    {"id": "r2", "user_id": "user-2", "created_at": "2026-01-04"},
+                ],
+                "cover_letters": [
+                    {"id": "c1", "user_id": "user-1", "created_at": "2026-01-05"},
+                ],
+            }
+        )
+        documents = list_documents(client, "user-1", limit=2)
+        self.assertEqual([doc["id"] for doc in documents], ["c1", "r1"])
+        self.assertEqual(
+            {doc["document_type"] for doc in documents},
+            {"resume", "cover_letter"},
+        )
 
     def test_download_rejects_another_users_file_before_storage_access(self):
         storage = SimpleNamespace(from_=Mock())

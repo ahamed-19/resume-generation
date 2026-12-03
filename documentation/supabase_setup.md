@@ -24,21 +24,19 @@ GEMINI_API_KEY = "your_gemini_api_key_here"
 GEMINI_MODEL = "gemini-2.5-flash"
 ```
 
-## 2. Create the database schema and private storage bucket
+## 2. Align the application tables and private storage bucket
 
 Open the Supabase **SQL Editor**, paste the complete contents of [`../supabase/schema.sql`](../supabase/schema.sql), and run it as the project administrator. The script creates:
 
 - `profiles`
-- `education`
-- `experience` (both work and internship records)
-- `projects`
-- `skills` (categorized programming languages, frameworks, databases, tools, and soft skills)
-- `certifications`
-- `documents`
+- `resumes`
+- `cover_letters`
 
-Every table includes a user association and has RLS enabled. The script creates owner-only policies, grants required table access to `authenticated`, defines the `save_profile_bundle(jsonb)` transaction RPC, creates the private `resume-documents` bucket, and restricts Storage operations to each user's own folder.
+Existing tables and rows are retained. The migration adds the columns used by the app, creates owner-only RLS policies and authenticated-role grants, and configures the private `resume-documents` bucket. Profile rows use `id = user_id = auth.uid()` for the default account profile. Profile details (including education, experience, skills, projects, and certifications) are stored in the `profile_data` JSONB column. Resume and cover-letter rows contain private Storage metadata.
 
-The script is repeatable for initial setup and adds the generation-grouping column to an existing `documents` table if needed. It also creates a user-scoped `dashboard_statistics()` RPC so totals are counted in PostgreSQL rather than truncated by API pagination. Review the SQL and back up any existing production data before applying schema changes to a populated project.
+The app counts each table with the authenticated user's UUID filter and exact-count queries; an empty table produces zero. Recent documents are read from `resumes` and `cover_letters`. The script is designed to be repeatable and non-destructive; review it and back up the project before applying schema changes. If a prior version created a `documents` table, its rows remain untouched and are not included in the new dashboard until manually migrated.
+
+After running the SQL, inspect **Table Editor → profiles/resumes/cover_letters → Policies**. Confirm RLS is enabled and each table has an authenticated owner policy. Existing broad policies are additionally constrained by the script's restrictive owner policies. Do not disable RLS.
 
 ## 3. Configure Supabase Auth
 
@@ -73,8 +71,9 @@ The login screen requires valid Supabase settings. Gemini configuration is neede
 
 ## Data and access notes
 
-- Profiles and their child records are saved atomically with the authenticated user's ID.
-- Deleting a profile deletes its education, experience, projects, skills, and certifications. Saved document metadata remains but its optional profile reference is cleared.
+- Profiles are upserted by the authenticated UUID, so first login creates at most one default account profile; subsequent login loads that row. Additional resume profiles continue to use separate profile IDs under the same `user_id`.
+- Profile sections are persisted in the profile's `profile_data` JSONB field.
+- Deleting a profile removes only that profile row; its data is stored in that row. Saved document metadata remains.
 - Each PDF/DOCX file is separately stored in the private bucket. Dashboard generation totals group files with the same `generation_id`; saved-document totals count individual files.
 - The app checks `user_id` in its database queries in addition to relying on RLS. Do not disable RLS or replace the public anon key with a service-role key.
 - Configure backups, email deliverability, password policies, and production monitoring in Supabase according to the deployment's requirements.

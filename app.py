@@ -52,6 +52,7 @@ from modules.document_manager import (
 )
 from modules.profile_manager import (
     delete_profile,
+    ensure_user_profile,
     get_profile,
     list_profiles,
     profile_to_resume,
@@ -135,6 +136,7 @@ def _initialize_state() -> None:
         "password_recovery_pending": False,
         "pending_verification_email": "",
         "auth_notice": "",
+        "account_profile_loaded_for": None,
         "preview_document_id": None,
         "entry_counts": {collection: 1 for collection in COLLECTION_FIELDS},
     }
@@ -149,6 +151,7 @@ def _clear_authenticated_state() -> None:
         "password_recovery_pending",
         "pending_verification_email",
         "auth_notice",
+        "account_profile_loaded_for",
         "profile",
         "profile_id",
         "profile_revision",
@@ -1037,7 +1040,7 @@ def _dashboard_page() -> None:
     st.caption("Create profiles, build application documents, and manage saved work.")
     client = st.session_state.supabase_client
     user_id = st.session_state.auth_session["user_id"]
-    statistics = dashboard_statistics(client)
+    statistics = dashboard_statistics(client, user_id)
     with st.container(horizontal=True):
         st.metric("Saved profiles", statistics["profiles"], border=True)
         st.metric("Generated resumes", statistics["resumes"], border=True)
@@ -1229,6 +1232,28 @@ def main() -> None:
     else:
         _auth_page(client)
         return
+
+    user_id = st.session_state.auth_session["user_id"]
+    if st.session_state.get("account_profile_loaded_for") != user_id:
+        try:
+            account_profile = ensure_user_profile(
+                client,
+                user_id,
+                full_name=st.session_state.auth_session.get("full_name", ""),
+                email=st.session_state.auth_session.get("email", ""),
+            )
+        except SupabaseOperationError as exc:
+            st.error(str(exc))
+            st.info("Profile setup did not complete; no dashboard data was changed.")
+            return
+        st.session_state.profile = profile_to_resume(account_profile)
+        st.session_state.profile_id = account_profile["id"]
+        st.session_state.profile_revision += 1
+        st.session_state.entry_counts = {
+            collection: max(1, len(account_profile.get(collection, [])))
+            for collection in COLLECTION_FIELDS
+        }
+        st.session_state.account_profile_loaded_for = user_id
 
     with st.sidebar:
         st.markdown(":material/auto_awesome:")
