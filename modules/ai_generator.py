@@ -31,19 +31,37 @@ def _streamlit_secret(name: str) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
-def _client() -> tuple[genai.Client, str]:
+def _configuration() -> tuple[str, str, dict[str, bool]]:
     load_dotenv()
-    api_key = (_streamlit_secret("GEMINI_API_KEY") or os.getenv("GEMINI_API_KEY", "")).strip()
-    if not api_key:
-        raise GeminiConfigurationError(
-            "Gemini is not configured. Set GEMINI_API_KEY in your local .env file or "
-            "environment, or add it to Streamlit Community Cloud secrets."
-        )
+    secret_api_key = _streamlit_secret("GEMINI_API_KEY")
+    environment_api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    api_key = secret_api_key or environment_api_key
     model = (
         _streamlit_secret("GEMINI_MODEL")
         or os.getenv("GEMINI_MODEL", "")
         or "gemini-2.5-flash"
     ).strip()
+    status = {
+        "streamlit_secret_exists": bool(secret_api_key),
+        "environment_variable_exists": bool(environment_api_key),
+        "resolved_api_key_available": bool(api_key),
+    }
+    return api_key, model, status
+
+
+def get_configuration_status() -> dict[str, bool]:
+    """Return safe key-availability flags without exposing configuration values."""
+    _, _, status = _configuration()
+    return status
+
+
+def _client() -> tuple[genai.Client, str]:
+    api_key, model, _ = _configuration()
+    if not api_key:
+        raise GeminiConfigurationError(
+            "Gemini is not configured. Set GEMINI_API_KEY in your local .env file or "
+            "environment, or add it to Streamlit Community Cloud secrets."
+        )
     if not model:
         raise GeminiConfigurationError("GEMINI_MODEL cannot be empty.")
     try:

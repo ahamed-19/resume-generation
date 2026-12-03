@@ -11,6 +11,7 @@ from modules.ai_generator import (
     GeminiGenerationError,
     _client,
     generate_json,
+    get_configuration_status,
 )
 from modules.skill_analyzer import analyze_job_description
 
@@ -52,6 +53,52 @@ class GeminiParsingTests(unittest.TestCase):
 
 
 class GeminiConfigurationTests(unittest.TestCase):
+    @patch("modules.ai_generator.load_dotenv")
+    def test_configuration_status_reports_presence_without_values(self, _load_dotenv):
+        secrets = {"GEMINI_API_KEY": "unit-test-cloud-key"}
+        with (
+            patch.dict(
+                os.environ,
+                {"GEMINI_API_KEY": "unit-test-environment-key"},
+                clear=True,
+            ),
+            patch.object(ai_generator, "st", SimpleNamespace(secrets=secrets)),
+        ):
+            status = get_configuration_status()
+
+        self.assertEqual(
+            status,
+            {
+                "streamlit_secret_exists": True,
+                "environment_variable_exists": True,
+                "resolved_api_key_available": True,
+            },
+        )
+        self.assertNotIn("unit-test-cloud-key", repr(status))
+        self.assertNotIn("unit-test-environment-key", repr(status))
+
+    @patch("modules.ai_generator.load_dotenv")
+    def test_configuration_status_when_secret_is_unavailable(self, _load_dotenv):
+        class MissingSecrets:
+            @property
+            def secrets(self):
+                raise StreamlitSecretNotFoundError("No secrets configured")
+
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch.object(ai_generator, "st", MissingSecrets()),
+        ):
+            status = get_configuration_status()
+
+        self.assertEqual(
+            status,
+            {
+                "streamlit_secret_exists": False,
+                "environment_variable_exists": False,
+                "resolved_api_key_available": False,
+            },
+        )
+
     @patch("modules.ai_generator.genai.Client")
     @patch("modules.ai_generator.load_dotenv")
     def test_local_dotenv_values_configure_client(self, load_dotenv, client_factory):
