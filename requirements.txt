@@ -1,5 +1,6 @@
-streamlit
-google-genai
-python-docx
-reportlab
-python-dotenv
+streamlit>=1.68,<2.0
+google-genai>=1.20,<2.0
+httpx>=0.28.1,<1.0
+python-docx>=1.1,<2.0
+reportlab>=4.2,<5.0
+python-dotenv>=1.0,<2.0

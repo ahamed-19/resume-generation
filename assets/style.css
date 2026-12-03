@@ -1,0 +1,59 @@
+.resume-preview {
+  box-sizing: border-box;
+  background: #fff;
+  border-top: 6px solid var(--accent);
+  color: #172033;
+  font-family: var(--resume-font, Arial), sans-serif;
+  margin: 0 auto;
+  max-width: 850px;
+  padding: 38px 44px;
+}
+
+.resume-preview * {
+  box-sizing: border-box;
+}
+
+.resume-preview h1 {
+  color: var(--accent);
+  font-size: 30px;
+  margin: 0 0 8px;
+}
+
+.resume-preview .contact,
+.resume-preview .links {
+  color: #536176;
+  font-size: 12px;
+  margin: 4px 0;
+  overflow-wrap: anywhere;
+}
+
+.resume-preview a {
+  color: var(--accent);
+}
+
+.resume-preview h2 {
+  border-bottom: 1px solid #dfe5ec;
+  color: var(--accent);
+  font-size: 14px;
+  letter-spacing: .07em;
+  margin: 22px 0 10px;
+  padding-bottom: 6px;
+  text-transform: uppercase;
+}
+
+.resume-preview article {
+  font-size: 13px;
+  line-height: 1.55;
+  margin: 0 0 12px;
+}
+
+.resume-preview p {
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+@media (max-width: 600px) {
+  .resume-preview {
+    padding: 24px;
+  }
+}
