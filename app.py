@@ -12,7 +12,7 @@ from reportlab.platypus.doctemplate import LayoutError
 from modules.ai_generator import (
     GeminiConfigurationError,
     GeminiGenerationError,
-    get_configuration_status,
+    is_gemini_configured,
 )
 from modules.cover_letter import generate_cover_letter
 from modules.resume_generator import (
@@ -22,7 +22,7 @@ from modules.resume_generator import (
     improve_project_description,
 )
 from modules.skill_analyzer import analyze_job_description
-from templates import TEMPLATES, render_resume
+from resume_templates import TEMPLATES, render_resume
 from app_utils.docx_export import build_resume_docx, build_text_docx
 from app_utils.pdf_export import build_resume_pdf, build_text_pdf
 from app_utils.validation import (
@@ -633,24 +633,10 @@ def _dashboard_page() -> None:
     actions[0].markdown("**01 · Build your profile**  \nAdd education, experience, projects, and skills.")
     actions[1].markdown("**02 · Refine with AI**  \nGenerate grounded resume and cover-letter content.")
     actions[2].markdown("**03 · Review & export**  \nChoose a template, edit, and download PDF or Word.")
-    configuration_status = get_configuration_status()
-    if not configuration_status["resolved_api_key_available"]:
+    if not is_gemini_configured():
         st.info(
             "Gemini features need GEMINI_API_KEY in your local .env file or Streamlit "
             "Community Cloud secrets. Profile editing and document export remain available without one."
-        )
-    with st.expander("Temporary Gemini configuration diagnostic"):
-        st.write(
-            "Streamlit secret exists:",
-            configuration_status["streamlit_secret_exists"],
-        )
-        st.write(
-            "Environment variable exists:",
-            configuration_status["environment_variable_exists"],
-        )
-        st.write(
-            "Resolved API key available:",
-            configuration_status["resolved_api_key_available"],
         )
 
 

@@ -7,7 +7,7 @@ from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.shared import Inches, Pt, RGBColor
 
-from templates import TEMPLATES
+from resume_templates import TEMPLATES
 from app_utils.validation import sanitize_text
 
 

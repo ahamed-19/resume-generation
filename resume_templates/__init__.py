@@ -1,9 +1,9 @@
 """Resume preview templates."""
 
-from templates.minimalist import STYLE as MINIMALIST_STYLE
-from templates.modern import STYLE as MODERN_STYLE
-from templates.professional import STYLE as PROFESSIONAL_STYLE
-from templates.common import render_resume_html
+from .minimalist import STYLE as MINIMALIST_STYLE
+from .modern import STYLE as MODERN_STYLE
+from .professional import STYLE as PROFESSIONAL_STYLE
+from .common import render_resume_html
 
 TEMPLATES = {
     "Modern": MODERN_STYLE,

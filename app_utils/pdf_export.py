@@ -15,7 +15,7 @@ from reportlab.platypus import (
     SimpleDocTemplate,
 )
 
-from templates import TEMPLATES
+from resume_templates import TEMPLATES
 from app_utils.validation import sanitize_text
 
 

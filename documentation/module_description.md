@@ -8,10 +8,10 @@
 | `modules/resume_generator.py` | Generates full resume copy or improves individual sections, then validates output types and entry counts. |
 | `modules/cover_letter.py` | Requests and validates a non-empty structured cover-letter response. |
 | `modules/skill_analyzer.py` | Validates required skills and model-proposed mappings to actual user skills, calculates the estimate, and separates suggestions. |
-| `templates/common.py` | Escapes content and renders the shared HTML resume preview. |
-| `templates/modern.py` | Blue-accented Modern template definition. |
-| `templates/professional.py` | Navy-accented Professional template definition. |
-| `templates/minimalist.py` | Neutral Minimalist template definition. |
+| `resume_templates/common.py` | Escapes content and renders the shared HTML resume preview. |
+| `resume_templates/modern.py` | Blue-accented Modern template definition. |
+| `resume_templates/professional.py` | Navy-accented Professional template definition. |
+| `resume_templates/minimalist.py` | Neutral Minimalist template definition. |
 | `app_utils/validation.py` | Text cleanup, email/URL validation, and required form checks. |
 | `app_utils/pdf_export.py` | ReportLab resume and letter PDFs with wrapped paragraphs and flowing pages. |
 | `app_utils/docx_export.py` | Formatted in-memory Word document generation. |

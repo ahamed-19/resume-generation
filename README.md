@@ -82,7 +82,7 @@ AI-Resume-Generator/
 │   ├── resume_generator.py
 │   ├── cover_letter.py
 │   └── skill_analyzer.py
-├── templates/
+├── resume_templates/
 │   ├── __init__.py
 │   ├── common.py
 │   ├── modern.py
