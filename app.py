@@ -149,6 +149,7 @@ def _clear_authenticated_state() -> None:
         "pending_verification_email",
         "auth_notice",
         "account_profile_loaded_for",
+        "profile_setup_error",
         "profile",
         "profile_id",
         "profile_revision",
@@ -1125,7 +1126,12 @@ def _auth_page(client: Any) -> None:
                     st.session_state.pending_verification_email = email.strip().lower()
     elif mode == "Create account":
         with st.form("register_form", clear_on_submit=True):
-            full_name = st.text_input("Full name", max_chars=120)
+            full_name = st.text_input(
+                "Full name",
+                key="registration_full_name",
+                placeholder="Enter your full name",
+                max_chars=120,
+            )
             email = st.text_input("Email address", max_chars=320, key="registration_email")
             password = st.text_input("Password", type="password", max_chars=1024)
             confirmation = st.text_input("Confirm password", type="password", max_chars=1024)
@@ -1179,6 +1185,56 @@ def _auth_page(client: Any) -> None:
             st.error(str(exc))
 
 
+def _public_page() -> None:
+    configuration_error = st.session_state.get("supabase_configuration_error")
+    if configuration_error:
+        st.title("AI Resume Studio")
+        st.error(configuration_error)
+        st.info("Profile management and saved documents require Supabase configuration.")
+        return
+    client = st.session_state.get("supabase_client")
+    if client is None:
+        st.title("AI Resume Studio")
+        st.error("Supabase is not available. Refresh the app and try again.")
+        return
+    _auth_page(client)
+
+
+def _profile_setup_error_page() -> None:
+    st.title("Profile setup")
+    st.error(st.session_state.get("profile_setup_error", "Your profile could not be loaded."))
+    if st.button("Retry profile setup", type="primary"):
+        st.session_state.account_profile_loaded_for = None
+        st.session_state.profile_setup_error = ""
+        st.rerun()
+    if st.button("Log out", icon=":material/logout:"):
+        client = st.session_state.get("supabase_client")
+        if client:
+            try:
+                logout(client)
+            except SupabaseOperationError as exc:
+                st.error(str(exc))
+        _clear_authenticated_state()
+        st.rerun()
+
+
+def _run_public_navigation() -> None:
+    PAGE_TARGETS.clear()
+    navigation = st.navigation(
+        [
+            st.Page(
+                _public_page,
+                title="Sign in",
+                icon=":material/login:",
+                url_path="login",
+                default=True,
+            )
+        ],
+        position="sidebar",
+    )
+    navigation.run()
+
+
 def main() -> None:
     st.set_page_config(
         page_title="AI Resume Studio",
@@ -1190,10 +1246,11 @@ def main() -> None:
     try:
         client = create_supabase_client()
     except SupabaseConfigurationError as exc:
-        st.title("AI Resume Studio")
-        st.error(str(exc))
-        st.info("Profile management and saved documents require Supabase configuration.")
+        st.session_state.supabase_configuration_error = str(exc)
+        _run_public_navigation()
         return
+    st.session_state.supabase_configuration_error = ""
+    st.session_state.supabase_client = client
 
     if st.session_state.auth_session:
         try:
@@ -1203,16 +1260,14 @@ def main() -> None:
         except (SupabaseOperationError, SupabaseConfigurationError) as exc:
             previous_email = st.session_state.auth_session.get("email", "")
             _clear_authenticated_state()
+            st.session_state.supabase_client = client
             if "not verified" in str(exc).lower():
                 st.session_state.pending_verification_email = previous_email
             st.warning(str(exc))
-            _auth_page(client)
+            _run_public_navigation()
             return
-        if st.session_state.password_recovery_pending:
-            _auth_page(client)
-            return
-    else:
-        _auth_page(client)
+    if not st.session_state.auth_session or st.session_state.password_recovery_pending:
+        _run_public_navigation()
         return
 
     user_id = st.session_state.auth_session["user_id"]
@@ -1225,9 +1280,23 @@ def main() -> None:
                 email=st.session_state.auth_session.get("email", ""),
             )
         except SupabaseOperationError as exc:
-            st.error(str(exc))
-            st.info("Profile setup did not complete; no dashboard data was changed.")
+            st.session_state.profile_setup_error = str(exc)
+            PAGE_TARGETS.clear()
+            navigation = st.navigation(
+                [
+                    st.Page(
+                        _profile_setup_error_page,
+                        title="Profile setup",
+                        icon=":material/person:",
+                        url_path="profile_setup",
+                        default=True,
+                    )
+                ],
+                position="sidebar",
+            )
+            navigation.run()
             return
+        st.session_state.profile_setup_error = ""
         st.session_state.profile = profile_to_resume(account_profile)
         st.session_state.profile_id = account_profile["id"]
         st.session_state.profile_revision += 1
