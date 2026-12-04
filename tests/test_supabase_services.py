@@ -138,6 +138,30 @@ class SupabaseConfigurationTests(unittest.TestCase):
             "public-anon-key",
         )
 
+    @patch("modules.database.create_client")
+    @patch("modules.database.load_dotenv")
+    def test_client_accepts_publishable_key_name(
+        self, _load_dotenv, client_factory
+    ):
+        client_factory.return_value = object()
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "SUPABASE_URL": "https://project.example",
+                    "SUPABASE_PUBLISHABLE_KEY": "sb_publishable_public-key",
+                },
+                clear=True,
+            ),
+            patch.object(database, "st", SimpleNamespace(secrets={})),
+        ):
+            database.create_supabase_client()
+
+        client_factory.assert_called_once_with(
+            "https://project.example",
+            "sb_publishable_public-key",
+        )
+
     @patch("modules.database.create_supabase_client")
     def test_authenticated_client_restores_tokens_on_a_fresh_client(self, client_factory):
         auth_session = SimpleNamespace(
@@ -294,6 +318,20 @@ class SupabaseAuthTests(unittest.TestCase):
         with self.assertRaisesRegex(SupabaseOperationError, "email or password is incorrect"):
             login(SimpleNamespace(auth=auth), "person@example.com", "password")
 
+    def test_login_rejects_invalid_email_before_auth_request(self):
+        auth = SimpleNamespace(sign_in_with_password=Mock())
+        with self.assertRaisesRegex(ValueError, "valid email"):
+            login(SimpleNamespace(auth=auth), "not-an-email", "correct-password")
+        auth.sign_in_with_password.assert_not_called()
+
+    def test_login_rejects_empty_or_oversized_password_before_auth_request(self):
+        auth = SimpleNamespace(sign_in_with_password=Mock())
+        for password in ("", "x" * 1025):
+            with self.subTest(password_length=len(password)):
+                with self.assertRaisesRegex(ValueError, "valid password"):
+                    login(SimpleNamespace(auth=auth), "person@example.com", password)
+        auth.sign_in_with_password.assert_not_called()
+
     def test_duplicate_registration_error_is_safe_and_specific(self):
         auth = SimpleNamespace(sign_up=Mock(side_effect=RuntimeError("User already registered")))
         with self.assertRaisesRegex(SupabaseOperationError, "already exists"):
@@ -391,6 +429,9 @@ class SupabaseDataTests(unittest.TestCase):
         def select(self, *_args):
             return self
 
+        def limit(self, _limit):
+            return self
+
         def eq(self, field, value):
             self.filters.append((field, value))
             return self
@@ -427,9 +468,6 @@ class SupabaseDataTests(unittest.TestCase):
                 if all(row.get(field) == value for field, value in self.filters)
             ]
             self.filters = []
-            if self.single_result:
-                self.single_result = False
-                return SimpleNamespace(data=rows[0] if rows else None)
             return SimpleNamespace(data=rows)
 
     def test_first_login_creates_profile_using_auth_uuid_as_primary_key(self):
@@ -450,6 +488,28 @@ class SupabaseDataTests(unittest.TestCase):
         self.assertEqual(options, {"on_conflict": "id", "ignore_duplicates": True})
         self.assertNotIn("user_id", row)
         self.assertIn("profile_metadata", row)
+
+    def test_first_login_handles_none_response_for_missing_profile(self):
+        class NoRowResponseTable(SupabaseDataTests.ProfileTable):
+            def __init__(self):
+                super().__init__()
+                self.first_select = True
+
+            def execute(self):
+                if self.first_select and not self.pending:
+                    self.first_select = False
+                    self.filters = []
+                    return None
+                return super().execute()
+
+        table = NoRowResponseTable()
+        profile = ensure_user_profile(
+            SimpleNamespace(table=Mock(return_value=table)),
+            "auth-user-uuid",
+            full_name="A Person",
+        )
+        self.assertEqual(profile["id"], "auth-user-uuid")
+        self.assertEqual(len(table.rows), 1)
 
     def test_existing_profile_is_loaded_without_duplicate_or_overwrite(self):
         table = self.ProfileTable(

@@ -50,21 +50,22 @@ def setting(name: str, default: str = "") -> str:
 def create_supabase_client() -> Client:
     """Create a fresh public-key client; never share auth state between users."""
     project_url = setting("SUPABASE_URL")
-    anon_key = setting("SUPABASE_ANON_KEY")
-    if not project_url or not anon_key:
+    public_key = setting("SUPABASE_PUBLISHABLE_KEY") or setting("SUPABASE_ANON_KEY")
+    if not project_url or not public_key:
         raise SupabaseConfigurationError(
-            "Supabase is not configured. Set SUPABASE_URL and SUPABASE_ANON_KEY "
+            "Supabase is not configured. Set SUPABASE_URL and either "
+            "SUPABASE_PUBLISHABLE_KEY or SUPABASE_ANON_KEY "
             "in your local .env file or Streamlit Community Cloud secrets."
         )
     parsed = urlparse(project_url)
     if parsed.scheme not in {"https", "http"} or not parsed.netloc:
         raise SupabaseConfigurationError("SUPABASE_URL must be a valid HTTP(S) URL.")
     try:
-        return create_client(project_url, anon_key)
+        return create_client(project_url, public_key)
     except Exception as exc:
         _log_provider_failure("initialize_client", exc)
         raise SupabaseConfigurationError(
-            "Could not initialize Supabase. Check the project URL and anon key."
+            "Could not initialize Supabase. Check the project URL and public key."
         ) from exc
 
 

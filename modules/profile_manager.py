@@ -37,6 +37,16 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _first_row(response: Any) -> dict[str, Any] | None:
+    """Return one row from SDK responses, including an empty/None result."""
+    data = getattr(response, "data", None)
+    if isinstance(data, dict):
+        return data
+    if isinstance(data, list):
+        return data[0] if data else None
+    return None
+
+
 def ensure_user_profile(
     client: Client,
     user_id: str,
@@ -50,11 +60,12 @@ def ensure_user_profile(
         lambda: client.table("profiles")
         .select("*")
         .eq("id", user_id)
-        .maybe_single()
+        .limit(1)
         .execute(),
     )
-    if response.data:
-        return _normalize_profile(response.data)
+    existing = _first_row(response)
+    if existing:
+        return _normalize_profile(existing)
 
     seed = {
         "id": user_id,
@@ -79,12 +90,13 @@ def ensure_user_profile(
         lambda: client.table("profiles")
         .select("*")
         .eq("id", user_id)
-        .single()
+        .limit(1)
         .execute(),
     )
-    if not response.data:
+    saved_profile = _first_row(response)
+    if not saved_profile:
         raise SupabaseOperationError("Supabase did not return the account profile.")
-    return _normalize_profile(response.data)
+    return _normalize_profile(saved_profile)
 
 
 def _normalize_profile(profile: dict[str, Any]) -> dict[str, Any]:
@@ -124,10 +136,11 @@ def list_profiles(client: Client, user_id: str) -> list[dict[str, Any]]:
         lambda: client.table("profiles")
         .select("*")
         .eq("id", user_id)
-        .maybe_single()
+        .limit(1)
         .execute(),
     )
-    return [_normalize_profile(response.data)] if response.data else []
+    profile = _first_row(response)
+    return [_normalize_profile(profile)] if profile else []
 
 
 def get_profile(client: Client, user_id: str, profile_id: str) -> dict[str, Any] | None:
@@ -138,10 +151,11 @@ def get_profile(client: Client, user_id: str, profile_id: str) -> dict[str, Any]
         lambda: client.table("profiles")
         .select("*")
         .eq("id", user_id)
-        .maybe_single()
+        .limit(1)
         .execute(),
     )
-    return _normalize_profile(response.data) if response.data else None
+    profile = _first_row(response)
+    return _normalize_profile(profile) if profile else None
 
 
 def _skills_from_categories(profile: dict[str, Any]) -> list[dict[str, str]]:

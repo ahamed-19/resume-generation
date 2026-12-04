@@ -30,7 +30,7 @@
 
 ## Security boundaries
 
-- The application uses only `SUPABASE_ANON_KEY` (or its publishable-key equivalent), never a service-role key. Authenticated calls carry the signed-in user's JWT.
+- The application uses `SUPABASE_PUBLISHABLE_KEY` or the legacy `SUPABASE_ANON_KEY`, never a service-role key. Authenticated calls carry the signed-in user's JWT.
 - Signup stores the full name as Supabase Auth user metadata; passwords are submitted only to Supabase Auth and are never kept in application state after the request.
 - Email confirmation must be enabled in the Supabase project. Both login and session restoration require an `email_confirmed_at` timestamp. No OTP/MFA sign-in is implemented; signup confirmation and password-reset links are email-link recovery flows.
 - RLS protects profiles with `profiles.id = auth.uid()` and documents with `user_id = auth.uid()`. Application queries repeat the same owner filters.

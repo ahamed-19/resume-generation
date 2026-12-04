@@ -57,10 +57,10 @@ For local development, set `GEMINI_API_KEY` in the untracked `.env` file or proc
 GEMINI_API_KEY=your_gemini_api_key_here
 GEMINI_MODEL=gemini-2.5-flash
 SUPABASE_URL=https://your-project.supabase.co
-SUPABASE_ANON_KEY=your_supabase_anon_key_here
+SUPABASE_PUBLISHABLE_KEY=your_supabase_publishable_key_here
 ```
 
-Configure all four values locally in `.env`, or in Streamlit Community Cloud **Settings → Secrets**. Use only the Supabase anon/publishable key in the application; never use a service-role key. Apply `supabase/schema.sql` to the Supabase project before starting the app. Follow [the Supabase setup guide](documentation/supabase_setup.md) for Auth email and password-reset configuration.
+Configure all four values locally in `.env`, or in Streamlit Community Cloud **Settings → Secrets**. `SUPABASE_PUBLISHABLE_KEY` and the legacy `SUPABASE_ANON_KEY` are supported; use a public key only, never a service-role key. Review and manually apply `supabase/schema.sql` if its additive changes are needed. Follow [the Supabase setup guide](documentation/supabase_setup.md) for Auth email and password-reset configuration.
 
 Without Gemini configuration, AI actions show a clear message and do not substitute mock output. Without Supabase configuration, the app shows a configuration error because authentication, persistence, and documents require the database.
 

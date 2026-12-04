@@ -19,7 +19,7 @@ python -m pip install -r requirements.txt
 if (-not (Test-Path .env)) { Copy-Item .env.example .env } else { Write-Host ".env already exists; leaving it unchanged." }
 ```
 
-For local development, set `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and `GEMINI_API_KEY` in `.env`. Never use the Supabase service-role key. Do not commit `.env`. For Streamlit Community Cloud, add these values under the deployed app's **Settings → Secrets**; the same secrets/configuration may contain `GEMINI_MODEL`, which defaults to `gemini-2.5-flash`.
+For local development, set `SUPABASE_URL`, either `SUPABASE_PUBLISHABLE_KEY` or `SUPABASE_ANON_KEY`, and `GEMINI_API_KEY` in `.env`. Never use the Supabase service-role key. Do not commit `.env`. For Streamlit Community Cloud, add these values under the deployed app's **Settings → Secrets**; the same secrets/configuration may contain `GEMINI_MODEL`, which defaults to `gemini-2.5-flash`.
 
 Apply [`../supabase/schema.sql`](../supabase/schema.sql) in the Supabase SQL Editor and complete the Auth redirect and email-template setup in [the Supabase setup guide](supabase_setup.md) before signing in.
 

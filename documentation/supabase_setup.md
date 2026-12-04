@@ -8,18 +8,18 @@ For local development, create `.env` from `.env.example` only if `.env` does not
 
 ```dotenv
 SUPABASE_URL=https://your-project.supabase.co
-SUPABASE_ANON_KEY=your_supabase_anon_key_here
+SUPABASE_PUBLISHABLE_KEY=your_supabase_publishable_key_here
 GEMINI_API_KEY=your_gemini_api_key_here
 GEMINI_MODEL=gemini-2.5-flash
 ```
 
-The application loads Streamlit secrets first and then environment variables. `python-dotenv` loads the local `.env`; `.env` is ignored by Git. Never paste actual credentials into source code, issues, or logs.
+The application loads Streamlit secrets first and then environment variables. It accepts `SUPABASE_PUBLISHABLE_KEY` or the legacy `SUPABASE_ANON_KEY`. `python-dotenv` loads the local `.env`; `.env` is ignored by Git. Never paste actual credentials into source code, issues, or logs.
 
 For Streamlit Community Cloud, add the same values to **Manage app → Settings → Secrets** using TOML syntax:
 
 ```toml
 SUPABASE_URL = "https://your-project.supabase.co"
-SUPABASE_ANON_KEY = "your_supabase_anon_key_here"
+SUPABASE_PUBLISHABLE_KEY = "your_supabase_publishable_key_here"
 GEMINI_API_KEY = "your_gemini_api_key_here"
 GEMINI_MODEL = "gemini-2.5-flash"
 ```
