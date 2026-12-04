@@ -1,4 +1,4 @@
-streamlit>=1.68,<2.0
+streamlit[pdf]>=1.68,<2.0
 google-genai>=1.20,<2.0
 httpx>=0.28.1,<1.0
 python-docx>=1.1,<2.0
