@@ -551,7 +551,9 @@ class SupabaseDataTests(unittest.TestCase):
         self.assertIsNone(get_profile(client, "user-1", "user-2"))
 
     def test_profile_save_matches_schema_and_preserves_jsonb_sections(self):
-        table = self.ProfileTable()
+        table = self.ProfileTable(
+            [{"id": "authenticated-user", "full_name": "ahamed"}]
+        )
         profile_id = save_profile(
             SimpleNamespace(table=Mock(return_value=table)),
             "authenticated-user",
@@ -586,6 +588,25 @@ class SupabaseDataTests(unittest.TestCase):
         self.assertEqual(payload["profile_metadata"]["professional_summary"], "Experienced engineer.")
         self.assertEqual(payload["profile_metadata"]["certifications"], [{"name": "Python"}])
         self.assertEqual(payload["profile_metadata"]["custom_field"], "keep")
+        self.assertEqual(table.rows[0]["full_name"], "A Person")
+
+    def test_profile_save_errors_if_supabase_does_not_update_the_name(self):
+        class NoUpdateTable(SupabaseDataTests.ProfileTable):
+            def execute(self):
+                if self.pending:
+                    self.pending = None
+                    return SimpleNamespace(data=[])
+                return super().execute()
+
+        table = NoUpdateTable([{"id": "user-1", "full_name": "ahamed"}])
+        client = SimpleNamespace(table=Mock(return_value=table))
+
+        with self.assertRaisesRegex(SupabaseOperationError, "did not save the profile name"):
+            save_profile(
+                client,
+                "user-1",
+                {"full_name": "Different Name"},
+            )
 
     def test_resume_profile_removes_database_identity_fields(self):
         profile = profile_to_resume(

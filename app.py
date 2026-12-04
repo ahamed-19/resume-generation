@@ -457,7 +457,7 @@ def _render_profile_editor(
                     st.session_state.profile = updated
                 st.session_state.resume_content = {}
                 st.session_state.resume_revision += 1
-                st.success("Profile saved to your account.")
+                st.success(f"Profile for {updated['full_name']} saved to your account.")
             except SupabaseOperationError as exc:
                 st.error(str(exc))
 

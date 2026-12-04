@@ -217,6 +217,20 @@ def save_profile(
         .upsert(payload, on_conflict="id")
         .execute(),
     )
+    saved_response = require_success(
+        "verify saved profile name",
+        lambda: client.table("profiles")
+        .select("id,full_name")
+        .eq("id", user_id)
+        .limit(1)
+        .execute(),
+    )
+    saved_profile = _first_row(saved_response)
+    if not saved_profile or saved_profile.get("full_name") != payload["full_name"]:
+        raise SupabaseOperationError(
+            "Supabase did not save the profile name. Check that the profile RLS policy "
+            "allows updates where profiles.id matches the authenticated user UUID."
+        )
     return user_id
 
 
